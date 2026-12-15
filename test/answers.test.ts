@@ -94,7 +94,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const chat = chatDb();
   const events: Event[] = [];
   const logs: string[] = [];
-  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
+  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
   const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>() };
   const log = (m: string) => void logs.push(m);
   const inFlight = new Map<string, Promise<void>>();
@@ -108,7 +108,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
         events.push({ text, options });
         return {
           accepted: control.hang ? new Promise((r) => (control.release = r)) : Promise.resolve(control.accept(events.length)),
-          settled: Promise.resolve({ status: "completed" }),
+          settled: Promise.resolve({ status: control.outcome }),
         };
       },
     },
@@ -131,6 +131,26 @@ describe("payload reader", () => {
     assert.equal((payloadCard(real)!.result as { actionId: string }).actionId, "approve");
     const urls = ["data:,x", `https://example.com/${"é🦞".repeat(300)}`, cardUrl(card())];
     assert.deepEqual(payloads(urls).map(payloadUrl), urls);
+  });
+
+  test("a payload arranged to be slow is refused quickly", () => {
+    // Thousands of entries, all naming one 2 MB string.
+    const script = String.raw`
+import sys, struct
+big = b"\x5f\x12" + struct.pack(">I", 2_000_000) + b"a" * 2_000_000
+n = int(sys.argv[1])
+d = (b"\xdf\x12" if sys.argv[2] == "dict" else b"\xaf\x12") + struct.pack(">I", n) + b"\x01" * (n * (2 if sys.argv[2] == "dict" else 1))
+body = b"bplist00"; offsets = []
+for o in (d, big): offsets.append(len(body)); body += o
+table = len(body)
+body += b"".join(struct.pack(">I", o) for o in offsets) + bytes(6) + bytes([4, 1]) + struct.pack(">QQQ", 2, 0, table)
+sys.stdout.buffer.write(body)`;
+    for (const [n, kind] of [["900", "dict"], ["500000", "dict"], ["500000", "array"]] as const) {
+      const bomb = execFileSync("python3", ["-I", "-c", script, n, kind], { maxBuffer: 64 * 1024 * 1024 });
+      const started = Date.now();
+      assert.equal(payloadCard(bomb), null);
+      assert.ok(Date.now() - started < 200, `${n} ${kind}: ${Date.now() - started} ms`);
+    }
   });
 
   test("never crashes or hangs on a damaged payload", () => {
@@ -344,6 +364,7 @@ describe("watcher", () => {
   test("content that can't be judged is skipped, and later answers still arrive", async () => {
     const s = setup();
     await s.tick();
+    for (const id of [" ", "", " dinner", "x".repeat(600)]) s.chat.tap({ url: answered(card({ id }), { actionId: "yes" }) });
     const json = JSON.stringify({ ...card(), result: { actionId: "yes" } });
     const raw = (extra: string) => PLAIN + Buffer.from(json.replace("{", `{"x":${extra},`)).toString("base64");
     s.chat.tap({ url: raw("1e999") });
@@ -364,6 +385,8 @@ describe("watcher", () => {
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     await s.tick();
     assert.equal(s.events.length, 0);
+    assert.match(s.logs.join("\n"), /can't process answers: database is locked/);
+    assert.ok(!/Full Disk Access/.test(s.logs.join("\n")));
     s.stores.cards.lookup = lookup;
     s.restart();
     await s.tick();
@@ -392,6 +415,36 @@ describe("watcher", () => {
     assert.equal(s.events.length, 2);
     assert.match(s.events[0]!.text, /not certain which version/);
     assert.ok(!/not certain|earlier version/.test(s.events[1]!.text));
+  });
+
+  test("tells the agent again when its turn fails, but not when it's cancelled", async () => {
+    for (const outcome of ["failed", "cancelled"] as const) {
+      const s = setup();
+      await s.tick();
+      s.control.outcome = outcome;
+      s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+      await s.tick();
+      s.control.outcome = "completed";
+      for (const t of [5000, 60_000]) {
+        s.control.now = t;
+        await s.tick();
+      }
+      assert.equal(s.events.length, outcome === "failed" ? 2 : 1);
+      if (outcome === "failed") assert.match(s.events[1]!.text, /may be a repeat/);
+    }
+  });
+
+  test("says it may be a repeat when an accepted delivery couldn't be recorded", async () => {
+    const s = setup();
+    await s.tick();
+    const register = s.stores.deliveries.register;
+    s.stores.deliveries.register = (k, v) => (v.status === "delivered" ? Promise.reject(new Error("locked")) : register(k, v));
+    s.restart();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    s.control.now = 5000;
+    await s.tick();
+    assert.match(s.events[1]!.text, /may be a repeat/);
   });
 
   test("retries a refused delivery with growing waits, then gives up", async () => {

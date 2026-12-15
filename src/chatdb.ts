@@ -51,7 +51,8 @@ export async function openChatDb(path: string, balloonId: string): Promise<Answe
     return {
       latest: () => Number(max.get()!.latest),
       after: (rowid, limit) =>
-        query.all(balloonId, rowid, limit).map((r) => {
+        // One at a time, so a batch of large payloads is never all in memory.
+        Array.from(query.iterate(balloonId, rowid, limit), (r) => {
           const target = String(r.target).split("/").at(-1)!;
           return {
             rowid: Number(r.rowid),

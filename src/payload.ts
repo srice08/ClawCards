@@ -5,7 +5,12 @@
 // and never walks the graph, so cycles and deep nesting cost nothing.
 
 export const MAX_PAYLOAD = 4 * 1024 * 1024;
-const MAX_OBJECTS = 100_000;
+// A card's payload has a few dozen objects. The limits keep the work small
+// however the references are arranged (many naming one long string, say).
+const MAX_OBJECTS = 10_000;
+const MAX_ENTRIES = 1000; // pairs in a dictionary we look into
+const MAX_STRING = 64 * 1024; // a card URL is far shorter (card.ts MAX_DECODE_URL)
+const MAX_KEY = 64;
 
 /** A reference to another object in the plist, by index. */
 type Ref = { ref: number };
@@ -46,8 +51,8 @@ class Plist {
     return this.b.subarray(at, at + length);
   }
 
-  /** One object, with its children left as references. */
-  object(index: number): Value {
+  /** One object, with its children left as references; null if it's a string over `maxString`. */
+  object(index: number, maxString = MAX_STRING): Value {
     if (!(index >= 0 && index < this.count)) throw new Error("plist reference out of range");
     const at = this.uint(this.table + index * this.offsetSize, this.offsetSize);
     const marker = this.uint(at, 1);
@@ -66,9 +71,11 @@ class Plist {
       start = at + 2 + size;
     }
     const refs = (from: number, n: number): Ref[] => {
+      if (n > MAX_OBJECTS) throw new Error("plist collection too large");
       this.slice(from, n * this.refSize); // bounds first, before allocating
       return Array.from({ length: n }, (_, i) => ({ ref: this.uint(from + i * this.refSize, this.refSize) }));
     };
+    if ((kind === 0x5 || kind === 0x6) && length > maxString) return null;
     if (kind === 0x5) return this.slice(start, length).toString("latin1");
     if (kind === 0x6) return Buffer.from(this.slice(start, length * 2)).swap16().toString("utf16le");
     if (kind === 0xa) return refs(start, length);
@@ -84,8 +91,9 @@ class Plist {
     const v = this.object(index);
     const out = new Map<string, Ref>();
     if (v && typeof v === "object" && "pairs" in v) {
+      if (v.pairs.length > MAX_ENTRIES) throw new Error("plist dictionary too large");
       for (const [k, ref] of v.pairs) {
-        const key = this.object(k.ref);
+        const key = this.object(k.ref, MAX_KEY);
         if (typeof key === "string") out.set(key, ref);
       }
     }
@@ -121,9 +129,9 @@ export function payloadUrl(payload: Uint8Array): string | null {
   };
   const keys = list("NS.keys");
   const values = list("NS.objects");
-  for (let i = 0; i < Math.min(keys.length, values.length); i++) {
+  for (let i = 0; i < Math.min(keys.length, values.length, MAX_ENTRIES); i++) {
     const key = follow(keys[i]);
-    if (key === null || plist.object(key) !== "URL") continue;
+    if (key === null || plist.object(key, MAX_KEY) !== "URL") continue;
     const at = follow(values[i]);
     if (at === null) return null;
     const value = plist.object(at);

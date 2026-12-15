@@ -62,23 +62,46 @@ export const DELIVERIES = { namespace: "answers", maxEntries: 2000, defaultTtlMs
 export const POSITION = { namespace: "read-position", maxEntries: 4 };
 export const STORE = { namespace: "sent-cards", maxEntries: 2000, defaultTtlMs: DAYS_30 };
 
-/** An in-memory KeyedStore with the gateway store's semantics, for tests and dry runs. */
+/** Keys the gateway's store takes as they are: not blank, not trimmed, 512 bytes at most. */
+export const isStoreKey = (key: string) => key !== "" && key === key.trim() && Buffer.byteLength(key) <= 512;
+
+/** A copy without undefined fields, which the gateway's store refuses. */
+export const storable = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/**
+ * An in-memory KeyedStore for tests, as strict about keys and values as the
+ * gateway's (OpenClaw src/plugin-state/plugin-store-validation.ts).
+ */
 export function memoryStore<T>(): KeyedStore<T> {
   const map = new Map<string, T>();
+  const checkKey = (key: string) => {
+    if (!isStoreKey(key)) throw new Error("plugin state entry key is invalid");
+  };
+  const checkValue = (value: unknown, path = "value"): void => {
+    if (value === null || typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)) return;
+    if (typeof value !== "object") throw new Error(`plugin state at ${path} must be JSON-serializable`);
+    for (const [k, v] of Object.entries(value)) checkValue(v, `${path}.${k}`);
+  };
   return {
     async register(key, value) {
+      checkKey(key);
+      checkValue(value);
       map.set(key, structuredClone(value));
     },
     async registerIfAbsent(key, value) {
+      checkKey(key);
+      checkValue(value);
       if (map.has(key)) return false;
       map.set(key, structuredClone(value));
       return true;
     },
     async lookup(key) {
+      checkKey(key);
       const v = map.get(key);
       return v === undefined ? undefined : structuredClone(v);
     },
     async delete(key) {
+      checkKey(key);
       return map.delete(key);
     },
     async entries() {

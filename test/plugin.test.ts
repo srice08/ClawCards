@@ -360,7 +360,11 @@ describe("clawcards_send", () => {
     assert.match(String(noOwners.error), /only the plugin's owners can answer/);
     assert.equal((await call(load({ ...configured, owners: ["+15550000001"] }).tools(group).clawcards_send, { card: exampleCard() })).ok, true);
     const plain = { ...exampleCard(), actions: [], body: exampleCard().body.map(({ action: _, ...n }: Record<string, unknown>) => n) };
-    assert.equal((await call(load(configured).tools(group).clawcards_send, { card: plain })).ok, true);
+    const t = load(configured).tools(group);
+    assert.equal((await call(t.clawcards_send, { card: plain })).ok, true);
+    assert.match(String((await call(t.clawcards_update, { card: exampleCard() })).error), /only the plugin's owners can answer/);
+    const byRowid = await load(configured).tools(inIMessage("chat_id:42")).clawcards_send.execute("c", { card: exampleCard() });
+    assert.match(byRowid.content[0]!.text, /If this is a group chat/);
   });
 
   test("needs a chat when the conversation isn't iMessage", async () => {
@@ -428,6 +432,24 @@ describe("clawcards_update", () => {
     const retry = await t.clawcards_update.execute("c", { card: titled("b") });
     assert.deepEqual(await numbers(), [0, 2], "the same content is the same version");
     assert.match(retry.content[0]!.text, /already answered, another tap won't count/);
+  });
+
+  test("updates a card recorded before versions were kept", async () => {
+    const { tools, store } = load(configured);
+    await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    const { versions: _v, nextVersion: _n, ...old } = (await store.lookup(exampleCard().id)) as SentCard;
+    await store.register(exampleCard().id, old);
+    assert.equal((await call(tools(inIMessage()).clawcards_update, { card: { ...exampleCard(), footer: "new" } })).ok, true);
+    assert.deepEqual(((await store.lookup(exampleCard().id)) as SentCard).versions.map((v) => v.n), [1]);
+  });
+
+  test("works from a context with fields missing", async () => {
+    const { tools } = load(configured);
+    const bare = { deliveryContext: { channel: "imessage", to: "+15550000001", accountId: undefined } };
+    assert.equal((await call(tools(bare).clawcards_send, { card: exampleCard() })).ok, true);
+    assert.equal((await call(tools(bare).clawcards_update, { card: exampleCard() })).ok, true);
+    const blank = await call(tools(bare).clawcards_send, { card: { ...exampleCard(), id: " " } });
+    assert.match(String(blank.error), /`id` must not be blank/);
   });
 
   test("keeps the newest versions within a size limit", () => {

@@ -150,6 +150,8 @@ export type Delivery = {
   tapGuid: string;
   status: "pending" | "delivered" | "failed";
   attempts: number;
+  /** The agent may already have seen it: a turn for it started and failed. */
+  repeat?: true;
   text: string;
   agentId: string;
   sessionKey: string;
@@ -183,4 +185,4 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
   ].join("\n");
 }
 
-export const REPEAT_NOTE = "This may be a repeat: the gateway stopped while delivering it. If you already acted on it, don't again.";
+export const REPEAT_NOTE = "This may be a repeat: an earlier delivery was cut short. If you already acted on it, don't again.";

@@ -7,7 +7,7 @@
 import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
 import type { KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
-import type { SentCard } from "./store.ts";
+import { isStoreKey, type SentCard } from "./store.ts";
 
 /** How long a row may wait for its other half; longer while its card is being sent. */
 export const HOLD_MS = 60_000;
@@ -48,6 +48,15 @@ export function createWatcher(deps: WatcherDeps) {
   let running: Promise<void> | undefined;
   let stopped = false;
   let lastError = "";
+  /** Errors from chat.db itself, which have their own advice. */
+  class ChatDbError extends Error {}
+  const chatDb = async <T>(work: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (e) {
+      throw new ChatDbError(message(e));
+    }
+  };
   // Rows past the read position: when a waiting one was first seen, and which
   // are already settled (they're read again until the waiting one is done).
   const heldSince = new Map<string, number>();
@@ -57,28 +66,28 @@ export function createWatcher(deps: WatcherDeps) {
 
   async function begin(): Promise<AnswerSource> {
     if (source) return source;
-    const opened = await deps.open();
+    const opened = await chatDb(deps.open);
     try {
-      const latest = opened.latest();
+      const latest = await chatDb(() => opened.latest());
       const saved = (await deps.position.lookup("chat.db"))?.rowid;
       // A saved position past the end means chat.db was replaced.
       rowid = saved === undefined ? latest : Math.min(saved, latest);
       if (saved !== rowid) await deps.position.register("chat.db", { rowid });
+      // Another watcher in this process may still be delivering some (the
+      // service was restarted). Take those over only if that fails. Noted
+      // before reading the store, so one finishing meanwhile isn't repeated.
+      const elsewhere = [...inFlight].filter(([claim]) => !pending.has(claim));
       for (const { key, value } of await deps.deliveries.entries()) {
-        if (value.status !== "pending" || pending.has(key)) continue;
-        const p: Pending = { claim: key, delivery: value, repeat: true, dueAt: 0, busy: false };
-        pending.set(key, p);
-        const other = inFlight.get(key);
-        if (other) {
-          // An earlier watcher here is still delivering it: take over only
-          // if that fails.
-          p.busy = true;
-          void other.then(async () => {
-            const after = await deps.deliveries.lookup(key);
-            if (after?.status === "pending") Object.assign(p, { delivery: after, repeat: false, busy: false });
-            else pending.delete(key);
-          }).catch(() => { p.busy = false; });
-        }
+        if (value.status !== "pending" || pending.has(key) || elsewhere.some(([claim]) => claim === key)) continue;
+        pending.set(key, { claim: key, delivery: value, repeat: true, dueAt: 0, busy: false });
+      }
+      for (const [claim, other] of elsewhere) {
+        void other.then(async () => {
+          const delivery = await deps.deliveries.lookup(claim);
+          if (delivery?.status === "pending" && !pending.has(claim)) {
+            pending.set(claim, { claim, delivery, repeat: delivery.repeat ?? false, dueAt: 0, busy: false });
+          }
+        }).catch((e) => logger.error(`clawcards: couldn't check on an answer's delivery: ${message(e)}`));
       }
     } catch (e) {
       opened.close();
@@ -92,7 +101,7 @@ export function createWatcher(deps: WatcherDeps) {
   async function settle(row: TapRow): Promise<boolean> {
     const cardId = typeof row.card?.id === "string" ? row.card.id : "";
     // The id only finds our record; judge() ties the row to it by guid and chat.
-    const record = cardId && Buffer.byteLength(cardId) <= 512 ? await deps.cards.lookup(cardId) : undefined;
+    const record = isStoreKey(cardId) ? await deps.cards.lookup(cardId) : undefined;
     // What the sender wrote can't be allowed to stop the watcher: content
     // that breaks judging is settled here. Storage errors still propagate,
     // and the row is tried again.
@@ -138,7 +147,8 @@ export function createWatcher(deps: WatcherDeps) {
   }
 
   async function read(): Promise<void> {
-    const rows = (await begin()).after(rowid!, BATCH);
+    const db = await begin();
+    const rows = await chatDb(() => db.after(rowid!, BATCH));
     let next = rowid!;
     let waiting = false;
     for (const row of rows) {
@@ -171,17 +181,23 @@ export function createWatcher(deps: WatcherDeps) {
         const receipt = deps.events.enqueueSessionEvent(p.repeat ? `${text}\n${REPEAT_NOTE}` : text, {
           agentId, sessionKey, createIfMissing: true, ...(deliveryContext ? { deliveryContext } : {}),
         });
-        receipt.settled.then(
-          (o) => o.status === "completed" || logger.warn(`clawcards: the agent's turn for an answer ended as ${o.status}`),
-          (e) => logger.warn(`clawcards: the agent's turn for an answer failed: ${message(e)}`),
-        );
+        receipt.settled.catch(() => {}); // awaited below, if it's accepted
         const accepted = await receipt.accepted;
-        if (accepted.ok) {
-          pending.delete(p.claim);
+        if (!accepted.ok) {
+          error = accepted.error;
+        } else {
+          // The gateway has it now. If its turn fails (the model was down,
+          // say) the person can't tap again, so tell the agent once more.
+          // A cancelled turn was stopped on purpose.
+          p.repeat = true; // from here on, any retry is a second telling
           await save({ status: "delivered" });
-          return;
+          const outcome = await receipt.settled;
+          if (outcome.status !== "failed") {
+            pending.delete(p.claim);
+            return;
+          }
+          error = "the agent's turn failed";
         }
-        error = accepted.error;
       } catch (e) {
         error = message(e);
       }
@@ -193,7 +209,7 @@ export function createWatcher(deps: WatcherDeps) {
       } else {
         logger.warn(`clawcards: couldn't tell the agent about an answer (try ${attempts}): ${error}`);
       }
-      await save({ attempts, status: attempts >= MAX_ATTEMPTS ? "failed" : "pending" });
+      await save({ attempts, status: attempts >= MAX_ATTEMPTS ? "failed" : "pending", ...(p.repeat ? { repeat: true } : {}) });
     } catch (e) {
       logger.error(`clawcards: couldn't record an answer's delivery: ${message(e)}`);
     } finally {
@@ -213,7 +229,9 @@ export function createWatcher(deps: WatcherDeps) {
       if (message(e) !== lastError) {
         lastError = message(e);
         logger.error(
-          `clawcards: can't read answers from chat.db: ${lastError}. The gateway must run on the Mac that has Messages, with Full Disk Access (or set chatDbPath). Still trying.`,
+          e instanceof ChatDbError
+            ? `clawcards: can't read answers from chat.db: ${lastError}. The gateway must run on the Mac that has Messages, with Full Disk Access (or set chatDbPath). Still trying.`
+            : `clawcards: can't process answers: ${lastError}. Still trying.`,
         );
       }
     }
