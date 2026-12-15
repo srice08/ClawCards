@@ -19,4 +19,5 @@ that breaks them is a breaking schema change and needs a new schema version.
 ## Checks
 
 Install once with `npm ci`, then run every check with `bash scripts/check.sh`
-(Python 3 and Node 24.16+). CI runs the same script on every pull request.
+(Python 3 and Node 24.16+). CI runs the same script on the maintainer's Mac
+(`scripts/ci-local.sh --post`) and reports it on pull requests as `ci/local`.

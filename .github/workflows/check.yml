@@ -1,9 +1,10 @@
+# Manual only: this account is out of Actions minutes, so CI runs on the
+# owner's Mac with scripts/ci-local.sh --post (commit status "ci/local").
+# To bring Actions back, restore the pull_request and push triggers.
 name: check
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

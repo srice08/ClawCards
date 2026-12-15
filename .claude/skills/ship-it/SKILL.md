@@ -56,5 +56,9 @@ renderer; Lobster-specific cards and wiring belong in lobster-config.
    Not verified: <what and why, or "none">
    ```
 
-9. **Read the checks:** `gh pr checks <n>`. CI runs `scripts/check.sh` on
-   every PR. Fix failures on the same branch. Never merge; the owner merges.
+9. **Run CI, locally:** GitHub Actions has no minutes, so
+   `bash scripts/ci-local.sh --post` is CI. Run it after every push: it
+   checks the pushed commit in a clean checkout with its own `npm ci`, and
+   posts the result as the `ci/local` status. Put its SUMMARY in the
+   Evidence table, confirm with `gh pr checks <n>`, and fix failures on the
+   same branch. Never merge; the owner merges.
