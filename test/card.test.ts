@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import {
   canonicalJson, cardErrors, CardError, cardUrl, COMPRESS_ABOVE, decodeCardUrl, DEFLATE,
   MAX_CARD_JSON, MAX_DECODE_JSON, MAX_DECODE_URL, MAX_URL, PLAIN, renderer,
@@ -77,6 +77,16 @@ print(json.dumps(out))
   return JSON.parse(stdout.toString());
 }
 
+/** Python's wire JSON for a result, failing with Python's own error if it had one. */
+function refJson(ref: PyOut | undefined, label: string): string {
+  assert.ok(ref, `${label}: no result from Python`);
+  assert.equal(ref.error, undefined, `${label}: Python failed: ${ref.error}`);
+  return ref.json_int!;
+}
+
+/** The JSON text inside a compressed card URL. */
+const inflate = (url: string) => inflateRawSync(Buffer.from(url.slice(DEFLATE.length), "base64")).toString("utf8");
+
 describe("limits", () => {
   test("match cardlib.py", () => {
     const py = read("examples/cardlib.py");
@@ -116,13 +126,28 @@ describe("golden wire fixtures", () => {
     });
 
     if (sent) {
-      // Cards this sender produced: packing again must give the same bytes.
-      test(`${name} packs to the same bytes`, () => {
+      // Cards this sender produced: packing again must give the same wire
+      // JSON, and a plain URL the same bytes. Compressed bytes depend on the
+      // zlib build (Node on Linux x64 differs from macOS), and any valid
+      // DEFLATE stream decodes the same, so for those the JSON inside is
+      // the contract; see the next describe block.
+      test(`${name} packs to the same wire JSON`, () => {
         const [ref] = python([{ url }]);
-        assert.equal(canonicalJson(card), ref!.json_int);
-        // Byte for byte, unless Python wrote a whole-number float (1.0),
-        // which JavaScript can't; then only that may differ (checked above).
-        if (ref!.json === ref!.json_int) assert.equal(cardUrl(card), url);
+        const json = refJson(ref, name);
+        assert.equal(canonicalJson(card), json);
+        const again = cardUrl(card);
+        // Python's 1.0 is a byte longer than our 1, so near the threshold
+        // only cards without whole-number floats must compress alike.
+        if (ref!.json === json) {
+          assert.equal(again.startsWith(DEFLATE), url.startsWith(DEFLATE), "compressed exactly when Python compressed");
+        }
+        if (again.startsWith(DEFLATE)) {
+          assert.equal(inflate(again), json);
+        } else if (ref!.json === json) {
+          // Byte for byte, unless Python wrote a whole-number float (1.0),
+          // which JavaScript can't; then only that differs (checked above).
+          assert.equal(again, url);
+        }
       });
     } else {
       test(`${name} matches its schema`, () => {
@@ -132,10 +157,46 @@ describe("golden wire fixtures", () => {
     }
   }
 
-  test("a compressed golden round-trips through Node's zlib byte for byte", () => {
-    const compressed = goldens.filter((g) => g.url.startsWith(DEFLATE) && !g.name.match(/\.(answered|swift)\.url$/));
-    assert.ok(compressed.length >= 1);
-    for (const g of compressed) assert.equal(cardUrl(decodeCardUrl(g.url)), g.url, g.name);
+});
+
+describe("compressed cards cross-decode with Python", () => {
+  // Every example card big enough to compress, plus the compressed goldens.
+  const synthetic = {
+    name: "synthetic large card",
+    card: {
+      v: 2, minRenderer: 2, id: "big-1", summary: "Trip: Lisbon · 4 days", footer: "Agent · Travel",
+      body: [
+        { type: "header", icon: "airplane", title: "Lisbon ✈︎", subtitle: "Café, Ponte 25 de Abril 🦞" },
+        { type: "ring", value: 0.375, label: "Packed", sublabel: "3 of 8 bags" },
+        { type: "progress", value: 1e-7, label: "Check-in" },
+        { type: "progress", value: 0.1 + 0.2, label: "Float noise" },
+      ],
+      expanded: Array.from({ length: 40 }, (_, i) => ({
+        type: "kv", key: `Day ${i + 1} · día`, value: `${(i * 1.25 + 0.1).toFixed(2)} km, ${i % 3 ? "tranquilo" : "cheio"} ✓`,
+      })),
+      actions: [{ id: "ok", label: "Looks good", kind: "confirm" }, { id: "more", label: "Details", kind: "expand" }],
+    } as Record<string, unknown>,
+  };
+  const big = exampleCards
+    .map(({ name, card }) => ({ name, card }))
+    .concat([synthetic])
+    .concat(goldens.filter((g) => g.url.startsWith(DEFLATE) && !/\.(answered|swift)\.url$/.test(g.name))
+      .map((g) => ({ name: g.name, card: decodeCardUrl(g.url)! })))
+    .filter(({ card }) => cardUrl(card).startsWith(DEFLATE));
+
+  test("there are compressed cards to check", () => assert.ok(big.length >= 3, `only ${big.length}`));
+
+  test("Python decodes what Node compresses to the same JSON", () => {
+    const urls = big.map(({ card }) => cardUrl(card));
+    const ref = python(urls.map((url) => ({ url })));
+    big.forEach(({ name, card }, i) => assert.equal(refJson(ref[i], name), canonicalJson(card), name));
+  });
+
+  test("Node and Python decode every compressed golden (Python's and the app's) alike", () => {
+    const compressed = goldens.filter((g) => g.url.startsWith(DEFLATE));
+    assert.ok(compressed.length >= 2);
+    const ref = python(compressed.map((g) => ({ url: g.url })));
+    compressed.forEach((g, i) => assert.equal(canonicalJson(decodeCardUrl(g.url)), refJson(ref[i], g.name), g.name));
   });
 });
 

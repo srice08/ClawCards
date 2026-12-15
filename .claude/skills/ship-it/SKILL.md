@@ -19,8 +19,10 @@ renderer; Lobster-specific cards and wiring belong in lobster-config.
      in both repos, and `renderer.json` must say what the app's Swift says.
      Change them in both repos together (`scripts/check-app-sync.py`).
    - **The golden fixtures are frozen** (`CONTRIBUTING.md`): never edit them.
-   - **Python is the reference**: `src/card.ts` must agree with
-     `examples/cardlib.py`, byte for byte on the wire. Change both together.
+   - **Python is the reference**: `src/card.ts` must write the same wire
+     JSON as `examples/cardlib.py` (plain URLs byte for byte; compressed
+     ones decode to the same JSON, since zlib builds differ). Change both
+     together.
    - Don't change the wire media type `application/vnd.lobster.card+deflate`.
    - Everything stays synthetic: no real handles, chat ids, message text,
      `chat.db` rows, or the app's Team ID.
