@@ -189,7 +189,7 @@ archived URL in `payload_data`).
 - **Older gateways, from 2026.10.4** (`legacy.ts`): before
   `enqueueSessionEvent`, an answer is queued with `enqueueSystemEvent` and
   woken with `requestHeartbeat`, as OpenClaw's Slack buttons did. No receipt
-  there, so a turn that fails isn't retried. Delete it when the floor moves.
+  there (an answer stays open for ten minutes), so a turn that fails isn't retried. Delete it when the floor moves.
 - Limits: the gateway must run on the Mac with Messages, with Full Disk
   Access.
 - **Whose Apple ID:** OpenClaw suggests a dedicated one for the Mac but

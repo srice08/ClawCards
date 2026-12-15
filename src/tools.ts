@@ -23,6 +23,8 @@ export type ToolDeps = {
   store: () => KeyedStore<SentCard>;
   imsg: () => Imsg;
   logger: PluginLogger;
+  /** Whether answers to cards can reach an agent here. */
+  answers: boolean;
   now?: () => number;
 };
 
@@ -82,9 +84,12 @@ function replyRoute(ctx: ToolContext): DeliveryContext {
   return { channel, to, accountId, threadId };
 }
 
-/** Buttons no one can answer: in a group only owners count, and there are none. */
-function deadButtons(chatKey: string, version: CardVersion, config: Config): string | null {
-  if (!chatKey.startsWith("group:") || !version.offers.length || config.owners.length) return null;
+/** Why a card's buttons would do nothing, if they would. */
+function deadButtons(card: { chatKey: string; sessionKey?: string }, version: CardVersion, config: Config, answers: boolean): string | null {
+  if (!version.offers.length) return null;
+  if (!answers) return "This gateway is too old to tell an agent about answers (see its log), so these buttons would do nothing. Send the card without buttons.";
+  if (!card.sessionKey) return "This isn't an agent conversation, so no one would be told about an answer and these buttons would do nothing. Send the card without buttons.";
+  if (!card.chatKey.startsWith("group:") || config.owners.length) return null;
   return "In a group chat only the plugin's owners can answer a card, and none are set, so these buttons would do nothing. The owner can set plugins.entries.clawcards.config.owners, or send the card without buttons.";
 }
 
@@ -173,7 +178,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         }
 
         const first = cardVersion(card, 0);
-        const dead = deadButtons(target.key, first, config);
+        const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers);
         if (dead) return fail(dead);
 
         return lock(card.id, async () => {
@@ -217,7 +222,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           } catch (e) {
             deps.logger.error(`clawcards: card ${card.id} was sent but couldn't be recorded: ${(e as Error).message}`);
             return result(
-              `Sent card "${card.id}", but it couldn't be recorded, so it can't be updated and taps on it won't come back.`,
+              `Sent card "${card.id}", but it couldn't be recorded, so it can't be updated. Don't send it again: it can still be answered.`,
               { ok: true, cardId: card.id, guid: sent.guid, updatable: false },
             );
           }
@@ -271,7 +276,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const versions = prior.versions ?? []; // absent in records from before answers were read
           const number = prior.nextVersion ?? 1;
           const version = cardVersion(card, number);
-          const dead = deadButtons(prior.chatKey, version, config);
+          const dead = deadButtons(prior, version, config, deps.answers);
           if (dead) return fail(dead);
           const same = versions.at(-1)?.print === version.print;
           const next: SentCard = same

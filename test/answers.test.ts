@@ -370,21 +370,56 @@ describe("watcher", () => {
   });
 
   test("redelivers after a crash, saying it may be a repeat only if the agent may have seen it", async () => {
-    for (const seen of [false, true]) {
+    for (const [crash, seen] of [["turn", true], ["hang", true], ["refused", false]] as const) {
       const s = setup();
       await s.tick();
-      if (seen) s.control.settles = false;
-      else s.control.hang = true;
+      if (crash === "turn") s.control.settles = false;
+      if (crash === "hang") s.control.hang = true;
+      if (crash === "refused") s.control.accept = () => ({ ok: false, error: "busy" });
       s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
       await s.tick();
       await s.tick();
       assert.equal(s.events.length, 1, "one delivery at a time");
       s.control.hang = false;
+      s.control.accept = () => ({ ok: true });
+      s.control.now = 5000;
       s.restart();
       await s.tick();
       assert.equal(s.events.length, 2);
-      assert.equal(/may be a repeat/.test(s.events[1]!.text), seen);
+      assert.equal(/may be a repeat/.test(s.events[1]!.text), seen, crash);
     }
+  });
+
+  test("the attempt is on record before the agent is told", async () => {
+    const s = setup();
+    await s.tick();
+    const register = s.stores.deliveries.register;
+    let broken = true;
+    s.stores.deliveries.register = (k, v) => (broken ? Promise.reject(new Error("locked")) : register(k, v));
+    s.restart();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 0, "not told while that can't be recorded");
+    broken = false;
+    s.control.now = 600_000;
+    await s.tick();
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    assert.ok(!/may be a repeat/.test(s.events[0]!.text));
+  });
+
+  test("a stored answer is delivered even while chat.db can't be read", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.accept = () => ({ ok: false, error: "busy" });
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    s.control.accept = () => ({ ok: true });
+    s.control.openError = "unable to open database file";
+    s.control.now = 5000;
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 2);
   });
 
   test("a turn stopped by a person stays stopped when the service restarts around it", async () => {
@@ -897,12 +932,12 @@ for (const gateway of ["current", "2026.10.4"] as const) test(`end to end on a $
 describe("older gateways", () => {
   const options = { agentId: "main", sessionKey: "agent:main:dm", deliveryContext: { channel: "imessage", to: OWNER } };
 
-  test("queue the answer for its session, then ask for a run; it stays open for a minute", async () => {
+  test("queue the answer for its session, then ask for a run; it stays open for ten minutes", async () => {
     const calls: unknown[] = [];
     let wake = () => {};
     const events = sessionEvents(
       { enqueueSystemEvent: (text, o) => (calls.push([text, o]), true), requestHeartbeat: (o) => void calls.push(o.sessionKey) },
-      (ms) => (assert.equal(ms, 60_000), new Promise((r) => (wake = r))),
+      (ms) => (assert.equal(ms, 600_000), new Promise((r) => (wake = r))),
     )!;
     const receipt = events.enqueueSessionEvent("hi", options);
     assert.deepEqual(calls, [["hi", { ...options, contextKey: "clawcards:answer" }], "agent:main:dm"]);

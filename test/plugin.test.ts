@@ -454,11 +454,16 @@ describe("clawcards_update", () => {
     assert.deepEqual(((await store.lookup(exampleCard().id)) as SentCard).versions.map((v) => v.n), [1]);
   });
 
-  test("works from a context with fields missing", async () => {
+  test("works from a context with fields missing, but not with buttons no one would hear", async () => {
     const { tools } = load(configured);
     const bare = { deliveryContext: { channel: "imessage", to: "+15550000001", accountId: undefined } };
-    assert.equal((await call(tools(bare).clawcards_send, { card: exampleCard() })).ok, true);
-    assert.equal((await call(tools(bare).clawcards_update, { card: exampleCard() })).ok, true);
+    const plain = { ...exampleCard(), actions: [], body: exampleCard().body.map(({ action: _, ...n }: Record<string, unknown>) => n) };
+    assert.equal((await call(tools(bare).clawcards_send, { card: plain })).ok, true);
+    assert.equal((await call(tools(bare).clawcards_update, { card: plain })).ok, true);
+    const buttons = { ...exampleCard(), id: "buttons" };
+    assert.match(String((await call(tools(bare).clawcards_send, { card: buttons })).error), /isn't an agent conversation/);
+    const old = load(configured, {}).tools(inIMessage()).clawcards_send;
+    assert.match(String((await call(old, { card: buttons })).error), /too old to tell an agent/);
     const blank = await call(tools(bare).clawcards_send, { card: { ...exampleCard(), id: " " } });
     assert.match(String(blank.error), /`id` must not be blank/);
   });

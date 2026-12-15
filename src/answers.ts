@@ -141,6 +141,7 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   // the card some new way. Then the newest version offering the action is
   // only a guess, unless there has only ever been one.
   const versions = record.versions ?? [];
+  if (!versions.length) return ignore("the card was sent before this plugin read answers");
   const latest = versions.at(-1);
   const offering = (v: CardVersion) => v.offers.some((o) => o.id === result.actionId);
   const print = fingerprint(row.card);
@@ -176,6 +177,8 @@ export type Delivery = {
   attempts: number;
   /** Times the gateway accepted it: turns the agent may have seen it in. */
   turns: number;
+  /** Set before each try, cleared if it's refused: the agent may have seen it. */
+  tried?: boolean;
   /** When to try next, in ms since 1970. */
   dueAt?: number;
   text: string;

@@ -95,7 +95,7 @@ export function createWatcher(deps: WatcherDeps) {
         await deps.deliveries.register(claim, { ...delivery, status: "failed" });
         return;
       }
-      pending.set(claim, { claim, delivery, repeat: delivery.turns > 0, dueAt: delivery.dueAt ?? 0, busy: false });
+      pending.set(claim, { claim, delivery, repeat: delivery.turns > 0 || delivery.tried === true, dueAt: delivery.dueAt ?? 0, busy: false });
     };
     for (const { key, value } of await deps.deliveries.entries()) {
       if (!elsewhere.some(([claim]) => claim === key)) await reopen(key, value);
@@ -124,8 +124,6 @@ export function createWatcher(deps: WatcherDeps) {
         : await chatDb(() => opened.startFor(oldest / 1000 - 60));
       mark = undefined;
       if (saved !== rowid) await deps.position.register("chat.db", { rowid });
-      if (!loaded) await load();
-      loaded = true;
     } catch (e) {
       opened.close();
       throw e;
@@ -191,6 +189,9 @@ export function createWatcher(deps: WatcherDeps) {
   }
 
   async function read(): Promise<void> {
+    // Doesn't need chat.db, so it doesn't wait for it.
+    if (!loaded) await load();
+    loaded = true;
     const db = await begin();
     const latest = await chatDb(() => db.latest());
     let firstWaiting = Infinity;
@@ -253,6 +254,8 @@ export function createWatcher(deps: WatcherDeps) {
     let error: string;
     let refused = true;
     try {
+      // First, so that whatever stops us from here on leaves a trace.
+      await save({ tried: true });
       const receipt = deps.events.enqueueSessionEvent(p.repeat ? `${text}\n${REPEAT_NOTE}` : text, {
         agentId, sessionKey, createIfMissing: true, ...(deliveryContext ? { deliveryContext } : {}),
       });
@@ -264,7 +267,7 @@ export function createWatcher(deps: WatcherDeps) {
         // down, say), tell the agent once more.
         p.repeat = true;
         refused = false;
-        await record({ status: "accepted", turns: p.delivery.turns + 1 }, 1);
+        await record({ status: "accepted", turns: p.delivery.turns + 1 }, 2);
         const status = await receipt.settled.then((o) => o.status, () => "failed" as const);
         if (status !== "failed") {
           if (status === "cancelled") await sleep(CANCEL_GRACE_MS);
@@ -288,7 +291,7 @@ export function createWatcher(deps: WatcherDeps) {
     } else if (attempts <= 5 || attempts % 12 === 0) {
       logger.warn(`clawcards: couldn't tell the agent about an answer (${tries}), trying again: ${error}`);
     }
-    await record({ attempts, dueAt: p.dueAt, status: giveUp ? "failed" : "pending" }, 2);
+    await record({ attempts, dueAt: p.dueAt, ...(refused ? { tried: p.repeat } : {}), status: giveUp ? "failed" : "pending" }, 2);
     if (giveUp) pending.delete(p.claim);
     p.busy = false;
   }

@@ -27,6 +27,7 @@ const plugin = {
     if (!parsed.ok) {
       api.logger.warn(`clawcards: not configured, so cards can't be sent: ${parsed.problems.join("; ")}`);
     }
+    const events = sessionEvents(api.runtime.system);
     // Opened on first use: register stays synchronous and cheap.
     let store: KeyedStore<SentCard> | undefined;
     const cards = () => (store ??= openStore<SentCard>(api.runtime.state, STORE));
@@ -41,13 +42,13 @@ const plugin = {
           return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));
         },
         logger: api.logger,
+        answers: events !== null,
       }),
       { names: [...TOOL_NAMES] },
     );
 
     if (!parsed.ok) return;
     const { config } = parsed;
-    const events = sessionEvents(api.runtime.system);
     if (!events) {
       api.logger.error("clawcards: this OpenClaw version can't wake an agent from a plugin, so answers to cards won't be read; use 2026.10.4 or later");
       return;

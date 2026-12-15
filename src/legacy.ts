@@ -3,8 +3,8 @@
 
 import type { KeyedStore, PluginApi, SessionEvents } from "./host.ts";
 
-/** Long enough for the gateway to start the turn, or to hold it while busy. */
-const SETTLE_MS = 60_000;
+/** Longer than an agent is usually busy: until its turn starts, only the gateway's memory holds the answer. */
+const SETTLE_MS = 10 * 60_000;
 
 /**
  * Starts a turn for an agent, or null if this gateway has no way to.
@@ -12,7 +12,7 @@ const SETTLE_MS = 60_000;
  * The older way is the one OpenClaw's Slack channel used for button clicks:
  * queue an event for the session, then ask for an immediate run. The gateway
  * waits and retries while the agent is busy, but never reports how the turn
- * went. So "settled" is only a minute's wait: if the gateway stops within it,
+ * went. So "settled" is only a ten-minute wait: if the gateway stops within it,
  * the answer is still open and the agent is told again at the next start. A
  * turn that fails isn't retried.
  */
