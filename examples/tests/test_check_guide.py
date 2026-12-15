@@ -100,6 +100,8 @@ class CheckGuideTests(unittest.TestCase):
                     "examples/check_card.py doesn't exist")
 
 
+@unittest.skipUnless((ROOT / "Shared").is_dir() and (ROOT / "Tests").is_dir(),
+                     "needs the app's Swift sources (Shared/, Tests/): run in the ClawCards-iOS repo")
 class CodeDriftTests(unittest.TestCase):
     """Checks that read Swift: run on a scratch copy of the repo with one file changed."""
 
