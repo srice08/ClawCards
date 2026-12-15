@@ -1,0 +1,183 @@
+# Plan: the ClawCards OpenClaw plugin
+
+Status: draft, 2026-12-14. Pairs with the ClawCards iOS app (TestFlight).
+
+## Why a plugin (and a skill inside it)
+
+Omar Shahine's Lobster guides ([Plugins and Skills](https://lobster.shahine.com/guides/plugins/),
+[Skills](https://lobster.shahine.com/guides/skills/),
+[Plugin Sharing Research](https://lobster.shahine.com/reference/plugin-sharing/))
+draw the line this plan follows:
+
+- A **plugin** registers typed tools in the gateway, with its own config,
+  hooks and background work. ClawCards needs that: packing and sending a
+  balloon, updating in place, and watching `chat.db` for taps are code, not
+  prose.
+- A **skill** (`SKILL.md`) only teaches the agent to use tools it already has.
+  Card *writing* (layout, tone, summaries, the bubble limits) is exactly that.
+- So: one plugin that registers the tools and **ships the card-writing skill**
+  (manifest `skills`). Plugin-bundled skills sit lowest in OpenClaw's skill
+  precedence, so an owner can override ours with a workspace copy.
+
+**The skill is the product surface.** The app owns a fixed set of components;
+each user's claw decides layout, content, colors and actions per card. The
+skill is what teaches a claw that vocabulary, so it can design cards for its
+owner's own workflows (a grocery run, a print job, a PR review) that we never
+anticipated, with no app update. The tools only validate, send and relay
+answers. So the skill gets real investment: when to use a card vs plain text,
+the component catalog, layout patterns per job (approve/decline, pick one,
+fill a form, live status), the update-in-place lifecycle, the bubble limits,
+and a "validate first" habit. Owners extend it with their own workspace
+skills ("my house style for cards") on top of ours.
+
+His operating advice also applies directly: gate with `plugins.allow`, shell
+out with `execFile` (never a shell), keep secrets out of config, and narrow
+tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
+
+## What the plugin does
+
+| Piece | API | Does |
+|---|---|---|
+| `clawcards_send` | `api.registerTool` | Validate against `schema/card.v2.schema.json`, pack to a `data:` URL (deflate above 3 KiB), refuse over limits, run `imsg send-balloon` via `execFile`, record card id → message guid/session. |
+| `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send. |
+| `clawcards_validate` | `api.registerTool` | Validation + packed size only; no send. Cheap self-check for the model. |
+| Results watcher | `api.registerService` | Poll `chat.db` read-only for answer rows (the iMessage channel can't carry them; check 2), apply the trust rules, start a turn in the sending session with `enqueueSessionEvent` (check 3). |
+| `clawcards` skill | manifest `skills: ["skills/clawcards"]` | How a claw designs its own cards: card vs text, components, patterns per job, update in place, limits. See "The skill is the product surface". |
+| `openclaw clawcards …` | `api.registerCli` (later) | `doctor` (imsg has `send-balloon`, Full Disk Access, balloon id), `results --redact`. |
+
+**Trust model, enforced in code** (README "Trust model"): a result counts only
+if it answers a guid this plugin sent, comes from the chat that card was sent
+to, from a handle in `owners`, once, and before `exp`. Everything else is
+logged (redacted) and dropped. The payload never decides who answered.
+
+### Config (`configSchema`, read via `api.pluginConfig`)
+
+```json5
+{
+  balloonId: "com.apple.messages.MSMessageExtensionBalloonPlugin:<TEAMID>:com.quietnebula.clawcards.messages", // default = the App Store app
+  imsgPath: "imsg",                       // imsg >= 0.22.0, with `imsg launch` running
+  chatDbPath: "~/Library/Messages/chat.db",
+  owners: ["+15551234567"],               // handles whose taps count
+  pollSeconds: 2,
+  checkFit: false                          // needs a simulator; off on servers
+}
+```
+
+Defaulting `balloonId` to the shipped app's id is the "pairing": install the
+app on the phone, install the plugin on the Mac, done.
+
+## Repo layout
+
+One repo, the plugin at the **root** so a plain `git:` install works without
+needing subdirectory support, which `git:` installs lack (check 1):
+
+```
+openclaw.plugin.json      id "clawcards", configSchema, contracts.tools, skills
+package.json              openclaw.extensions → ./src/index.ts (dev), runtimeExtensions → ./dist/index.js
+dist/                     compiled JS, committed on release tags (git installs don't build)
+src/
+  index.ts                definePluginEntry: tools, service, cli
+  card.ts                 validate (same schema subset as cardlib.py) + pack
+  imsg.ts                 execFile wrapper for send-balloon
+  results.ts              chat.db reader + trust filter
+  state.ts                sent cards: id → guid, session, chat, exp, answered
+skills/clawcards/SKILL.md
+schema/  docs/  examples/  renderer.json   (unchanged; Python stays the reference)
+test/                     node:test; golden fixtures shared with Python
+```
+
+The Python in `examples/` stays as the reference implementation and the
+no-OpenClaw path.
+
+## The contract stays single-sourced
+
+- The TS packer must reproduce `examples/tests/fixtures/golden/v2/*.url`
+  byte for byte. Those fixtures are frozen (CONTRIBUTING), so they become the
+  cross-language test: Python, TS and the Swift app agree on the wire.
+  (Check whether zlib output is stable across Node/Python first; if not,
+  compare decoded JSON for the deflate cases and bytes for plain ones.)
+- Limits come from `renderer.json` and the same constants as `cardlib.py`;
+  a test fails if they drift.
+- `scripts/check-guide.py` grows a check that every JSON block in
+  `SKILL.md` validates and its limits match, like it does for `cards.md`.
+
+## Phases
+
+**0. Checks — done 2026-12-14** (from OpenClaw source at 2026.12.10 and imsg)
+
+1. **`git:` installs** (`src/plugins/git-install.ts`, `git-source-spec.ts`):
+   the spec has no subdirectory form, so the plugin must sit at the repo root.
+   Install clones, then runs `npm install --omit=dev --ignore-scripts`: **no
+   build step**. Installed packages must ship compiled JS; a TypeScript entry
+   is refused for installs ("TypeScript source fallback is only supported for
+   source checkouts and local development paths",
+   `package-entry-resolution.ts`). So: `openclaw.extensions: ["./src/index.ts"]`
+   for `--link` development, `openclaw.runtimeExtensions: ["./dist/index.js"]`,
+   and **`dist/` is committed on release tags** (CI checks it matches the
+   source). Watch out: peer deps aren't omitted on install, so keep `openclaw`
+   out of `dependencies` and check what `npm install` pulls in.
+2. **Answers don't reach the agent through the iMessage channel.** imsg's
+   watch/rpc does emit answer rows (types 2/3 aren't treated as reactions),
+   but it only selects `payload_data` for polls, so the answer itself is
+   missing. OpenClaw's `IMessagePayload` has no balloon or payload field,
+   and a row with no text is dropped as "empty body"
+   (`extensions/imessage/src/monitor/inbound-processing.ts`). **So the plugin
+   owns a read-only `chat.db` watcher** (`registerService`), as `cardlib.py`
+   does. Check on a real phone: if answer rows carry placeholder text (e.g.
+   U+FFFC), they'd reach the agent as junk; if so, drop them with a
+   `before_channel_ingress` hook.
+   Later, upstream: ask imsg to include `payload_data` for third-party
+   balloons, so the channel could carry answers itself.
+3. **Waking the agent:** `api.runtime.system.enqueueSessionEvent(text,
+   {agentId, sessionKey, expectedTarget})` starts a real turn (the passive
+   `enqueueSystemEvent` doesn't; heartbeat wake helpers were removed). The
+   tool context carries `agentId`, `sessionKey`, `deliveryContext` and
+   `senderIsOwner`, so `clawcards_send` records the sending session and calls
+   `captureSessionEventTarget` there; the watcher sends the accepted result
+   back into that same conversation. Handles don't survive restarts:
+   store `agentId`/`sessionKey` and capture again after a restart.
+   `presentation: "internal"` and `idempotencyKey` are ignored on 2026.12.10,
+   so dedupe on our side (the trust rule "once" already does).
+   `deliveryContext` may also give the chat to send to, so the agent needn't
+   pass `--chat` when it's already talking to the owner in iMessage.
+4. **`send-balloon` is upstream**: openclaw/imsg#415, merged 2026-12-04,
+   shipped in **imsg 0.22.0** (2026-12-09), as the CLI `send-balloon` and RPC
+   `send.balloon`. It goes through the private API bridge, so
+   `imsg launch` must be running. `doctor` checks imsg ≥ 0.22.0 and the bridge.
+   The README and `cardlib.py` still say it isn't upstream; fix those.
+
+**1. Core library** — `card.ts` validate + pack; golden fixture tests pass.
+
+**2. Send/update/validate tools** — with `state.ts`; dry-run mode for tests;
+`execFile` only.
+
+**3. Results** — `chat.db` watcher service, trust filter, `enqueueSessionEvent`
+into the sending session. Port `card_loop.py`'s round trip as an
+integration test against a fixture `chat.db`.
+
+**4. Skill** — `SKILL.md` from `docs/cards.md`, OpenClaw `metadata.openclaw`
+frontmatter, guide checker extended.
+
+**5. Release v0.1.0**
+- CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
+- Tag; README install section:
+  `openclaw plugins install git:github.com/<owner>/ClawCards@v0.1.0`, add
+  `clawcards` to `plugins.allow`, set `owners`, `openclaw gateway restart`.
+- App onboarding screen shows the same three lines.
+
+**6. Later** — publish to npm + ClawHub (`clawhub package publish`, with
+`assets/icon.png`); optional Claude Code plugin from the same repo
+(`.claude-plugin/plugin.json` reusing `skills/clawcards`, per Lobster's
+"unified repo, dual entry points"); `checkFit` via the simulator.
+
+## Risks
+
+- **Plugin SDK is marked experimental.** Pin `peerDependencies.openclaw` and
+  `openclaw.compat`; test on each gateway upgrade.
+- **imsg version and bridge.** Needs imsg ≥ 0.22.0 and the private API bridge
+  (`imsg launch`); `doctor` checks both.
+- **chat.db semantics** (answer rows type 2 → 3, `any;-;` vs `iMessage;-;`)
+  are observed, not documented by Apple; keep the fixture tests close to
+  real rows.
+- **Privacy.** Logs and errors never include handles, chat ids or message
+  text unredacted.
