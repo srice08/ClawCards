@@ -71,6 +71,18 @@ const plugin = {
         watcher = undefined;
       },
     });
+
+    // A tap's text is empty or only placeholder characters (U+FFFC, U+FFFD),
+    // and OpenClaw drops only the empty ones. The rest would start a turn
+    // about nothing, beside the one the watcher starts.
+    api.on("before_dispatch", async ({ messageId, content, channel }) => {
+      if (channel !== "imessage" || !messageId || /[^\s\uFFFC\uFFFD]/.test(content)) return undefined;
+      try {
+        return (await watcher?.isTap(messageId)) ? { handled: true } : undefined;
+      } catch {
+        return undefined; // when in doubt, the message goes through
+      }
+    });
   },
 };
 

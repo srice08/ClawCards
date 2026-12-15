@@ -83,6 +83,11 @@ export type PluginApi = {
   logger: PluginLogger;
   registerTool: (tool: AgentTool | ToolFactory, opts?: { name?: string; names?: string[] }) => void;
   registerService: (service: PluginService) => void;
+  /** src/plugins/hook-types.ts: handled ends the message before the model sees it. */
+  on: (
+    hook: "before_dispatch",
+    handler: (event: { messageId?: string; content: string; channel?: string }) => Promise<{ handled: true } | undefined>,
+  ) => void;
   runtime: {
     system: SessionEvents;
     state: {

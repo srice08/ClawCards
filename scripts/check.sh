@@ -56,7 +56,7 @@ else
       let tools = [];
       p.register({ id: "clawcards", pluginConfig: { teamId: "ABCDE12345" },
         logger: { info() {}, warn() {}, error() {} },
-        registerService() {},
+        registerService() {}, on() {},
         registerTool(f) { tools = f({}).map((t) => t.name); },
         runtime: { state: { openKeyedStoreV2() { throw new Error("unused"); } } } });
       const card = await import("./dist/card.js");

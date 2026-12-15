@@ -146,9 +146,8 @@ no-OpenClaw path.
    and a row with no text is dropped as "empty body"
    (`extensions/imessage/src/monitor/inbound-processing.ts`). **So the plugin
    owns a read-only `chat.db` watcher** (`registerService`), as `cardlib.py`
-   does. Check on a real phone: if answer rows carry placeholder text (e.g.
-   U+FFFC), they'd reach the agent as junk; if so, drop them with a
-   `before_channel_ingress` hook.
+   does. A row of placeholder characters (U+FFFC) isn't dropped, though, and
+   real taps have them: see phase 3.
    Later, upstream: ask imsg to include `payload_data` for third-party
    balloons, so the channel could carry answers itself.
 3. **Waking the agent:** `api.runtime.system.enqueueSessionEvent(text,
@@ -183,11 +182,17 @@ archived URL in `payload_data`).
   a possible repeat. Two turns is the most one tap can start.
 - The agent's turn uses `createIfMissing`: a card may be answered after its
   session was reset, so the text stands alone.
-- Tap rows have empty text (seen on real taps, ClawCards-iOS
-  `kb/tap-results.md`), so the iMessage channel drops them; no filter needed.
+- A tap's text is empty or only placeholder characters (U+FFFD U+FFFC on a
+  real tap, lobster-config 2026-12-04). OpenClaw drops only empty messages,
+  so a `before_dispatch` hook ends the others before they start a turn about
+  nothing. Only taps on cards this plugin sent.
 - Every SDK call used exists in OpenClaw 2026.11.11, the declared floor.
 - Limits: the gateway must run on the Mac with Messages, with Full Disk
-  Access. Taps from the gateway's own Apple ID don't count.
+  Access.
+- **Whose Apple ID:** OpenClaw suggests a dedicated one for the Mac but
+  doesn't require it. On a shared one, the Mac's own messages count only in a
+  chat with oneself, as in OpenClaw's iMessage channel; the owner's taps
+  elsewhere look like the agent's own and are ignored.
 
 **4. Skill** — `SKILL.md` from `docs/cards.md`, OpenClaw `metadata.openclaw`
 frontmatter, guide checker extended.

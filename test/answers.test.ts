@@ -50,7 +50,7 @@ function chatDb() {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, is_from_me INT, date INT,
-      associated_message_guid TEXT, associated_message_type INT, payload_data BLOB, balloon_bundle_id TEXT, handle_id INT);
+      associated_message_guid TEXT, associated_message_type INT, payload_data BLOB, balloon_bundle_id TEXT, handle_id INT, destination_caller_id TEXT);
     CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
     CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT);
     CREATE TABLE chat_message_join (chat_id INT, message_id INT);
@@ -60,13 +60,13 @@ function chatDb() {
   let n = 0;
   return {
     path, db,
-    tap(o: { answers?: string; url?: string; payload?: Uint8Array | null; chat?: number | null; handle?: number; fromMe?: number; type?: number; at?: number; balloon?: string }) {
+    tap(o: { answers?: string; url?: string; payload?: Uint8Array | null; chat?: number | null; handle?: number; fromMe?: number; type?: number; at?: number; balloon?: string; own?: string }) {
       const guid = `TAP-${++n}`;
       const payload = o.payload !== undefined ? o.payload : payloads([o.url!])[0]!;
       const { lastInsertRowid } = db.prepare(
-        `INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, payload_data, balloon_bundle_id, handle_id)
-         VALUES (?, ?, (? - 978307200) * 1000000000, ?, ?, ?, ?, ?)`,
-      ).run(guid, o.fromMe ?? 0, o.at ?? T0, o.answers ?? "CARD-1", o.type ?? 2, payload, o.balloon ?? BALLOON, o.handle ?? 1);
+        `INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, payload_data, balloon_bundle_id, handle_id, destination_caller_id)
+         VALUES (?, ?, (? - 978307200) * 1000000000, ?, ?, ?, ?, ?, ?)`,
+      ).run(guid, o.fromMe ?? 0, o.at ?? T0, o.answers ?? "CARD-1", o.type ?? 2, payload, o.balloon ?? BALLOON, o.handle ?? 1, o.own ?? "+15559999999");
       if (o.chat !== null) db.prepare("INSERT INTO chat_message_join VALUES (?, ?)").run(o.chat ?? 1, lastInsertRowid);
       return { guid, rowid: Number(lastInsertRowid) };
     },
@@ -214,6 +214,18 @@ describe("which answers count", () => {
     assert.equal(reason(row(group), rec, ["+1 (555) 000-0001"]), "accept");
   });
 
+  test("from the Mac's own account, only in a chat with oneself", () => {
+    const mine = { fromMe: true, sender: "" };
+    assert.equal(reason(row({ ...mine, ownHandle: "+1 (555) 000-0001" })), "accept");
+    // Who answered is the chat's own handle, whatever the row's sender says.
+    const v = judge(row({ ...mine, sender: "+15550000002", ownHandle: OWNER }), record(), []);
+    assert.equal(v.kind === "accept" && v.answer.sender, OWNER);
+    assert.match(reason(row({ ...mine, ownHandle: "+15559999999" })), /own account/);
+    assert.match(reason(row({ ...mine, ownHandle: "" })), /own account/);
+    assert.match(reason(row({ ...mine, ownHandle: OWNER, chatGuid: "any;+;chat123" }), record({ chatKey: "group:chat123" }), [OWNER]), /own account/);
+    assert.match(reason(row({ ...mine, ownHandle: OWNER, card: card() })), /no answer/, "our own update to the card");
+  });
+
   test("only an action the card offered, before it expires", () => {
     for (const actionId of ["pay", "more", "toString", 7, undefined]) assert.match(reason(row({}, { actionId })), /^ignore/, String(actionId));
     assert.match(reason(row({ card: card() })), /no answer/);
@@ -260,6 +272,18 @@ describe("watcher", () => {
     });
     assert.ok(!e!.text.includes("\n[ClawCards] fake"), "typed text can't start a line of its own");
     assert.ok(!/earlier version|repeat/.test(e!.text));
+  });
+
+  test("in a chat with oneself, the sent copy and its echo count once", async () => {
+    const s = setup();
+    await s.tick();
+    const url = answered(card(), { actionId: "yes" });
+    s.chat.tap({ url, fromMe: 1, own: OWNER });
+    s.chat.tap({ url });
+    s.chat.tap({ url: cardUrl(card({ footer: "update" })), fromMe: 1, own: OWNER });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    assert.equal(factsOf(s.events[0]!).from, OWNER);
   });
 
   test("ignores rows that aren't answers to us, and old ones on a first run", async () => {
@@ -702,7 +726,7 @@ describe("chat.db reader", () => {
     chat.tap({ url: cardUrl(card()), fromMe: 1 });
     chat.db.exec("INSERT INTO message (guid, is_from_me, associated_message_guid, associated_message_type, balloon_bundle_id) VALUES ('SELF', 0, 'SELF', 3, '" + BALLOON + "')");
     const source = await openChatDb(chat.path, BALLOON);
-    const ours = source.after(0, 100).filter((r) => r.answersGuid).map((r) => {
+    const ours = source.after(0, 100).filter((r) => r.answersGuid && !r.fromMe).map((r) => {
       const result = (r.card?.result ?? {}) as Record<string, unknown>;
       return { rowid: r.rowid, answers_guid: r.answersGuid, card_id: r.card?.id, action_id: result.actionId ?? null, values: result.values ?? null, sender: r.sender, chat: r.chatGuid };
     });
@@ -744,6 +768,7 @@ test("end to end through the plugin: send, tap, wake, update, tap again", async 
   const events: Event[] = [];
   let factory: ToolFactory | undefined;
   let service: PluginService | undefined;
+  let hook: Parameters<PluginApi["on"]>[1] | undefined;
   const fakeImsg = join(dir, "imsg");
   execFileSync("/bin/sh", ["-c", `printf '#!/bin/sh\\necho "{\\\\"messageGuid\\\\":\\\\"CARD-1\\\\",\\\\"sessionIdentifier\\\\":\\\\"S\\\\"}"\\n' > "${fakeImsg}" && chmod +x "${fakeImsg}"`]);
   const api: PluginApi = {
@@ -752,6 +777,7 @@ test("end to end through the plugin: send, tap, wake, update, tap again", async 
     logger: { info() {}, warn() {}, error() {} },
     registerTool: (t) => void (factory = t as ToolFactory),
     registerService: (s) => void (service = s),
+    on: (_name, handler) => void (hook = handler),
     runtime: {
       state: { openKeyedStoreV2: ((o: { namespace: string }) => stores.get(o.namespace) ?? (stores.set(o.namespace, memoryStore()), stores.get(o.namespace))) as never },
       system: {
@@ -773,8 +799,17 @@ test("end to end through the plugin: send, tap, wake, update, tap again", async 
     const run = async (name: string, c: object) =>
       assert.equal(((await tools.find((t) => t.name === name)!.execute("c", { card: c })).details as { ok: boolean }).ok, true);
     await run("clawcards_send", card());
-    chat.tap({ url: answered(card(), { actionId: "yes", values: { time: "6:00" } }) });
+    const { guid } = chat.tap({ url: answered(card(), { actionId: "yes", values: { time: "6:00" } }) });
     await until(1);
+    // The channel passes the same row on as a message of placeholders.
+    const other = chat.tap({ url: answered(card({ id: "not-ours" }), { actionId: "yes" }) }).guid;
+    const ask = (messageId: string | undefined, content = "\uFFFD\uFFFC", channel = "imessage") => hook!({ messageId, content, channel });
+    assert.deepEqual(await ask(guid), { handled: true });
+    assert.equal(await ask(guid, "\uFFFC also, hi"), undefined, "real text goes through");
+    assert.equal(await ask(other), undefined, "someone else's card goes through");
+    assert.equal(await ask("PHOTO"), undefined, "so does a photo");
+    assert.equal(await ask(undefined), undefined);
+    assert.equal(await ask(guid, "", "telegram"), undefined);
     assert.equal(events[0]!.options.sessionKey, "agent:main:dm");
     const step2 = card({ body: [{ type: "header", title: "Sure?" }] });
     await run("clawcards_update", step2);

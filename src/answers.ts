@@ -27,6 +27,10 @@ export type TapRow = {
   card: Record<string, unknown> | null;
   /** payload_data isn't there (yet). */
   empty?: boolean;
+  /** Sent from the Mac's own Apple ID, perhaps on another device. */
+  fromMe?: boolean;
+  /** The account's own handle the message went through. */
+  ownHandle?: string;
 };
 
 type Json = Record<string, unknown>;
@@ -116,8 +120,16 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   if (!ours) return ignore("answers a message we didn't send");
   if (record.chatKey !== chatKey(row.chatGuid) && record.chatKey !== `rowid:${row.chatRowid}`) return ignore("wrong chat");
   const group = !row.chatGuid.includes(";-;");
+  // The Mac's own messages count only in a chat with oneself, as OpenClaw's
+  // iMessage channel does for text: someone running the gateway on their own
+  // Apple ID answers there. Our cards and updates are in that chat too, but
+  // carry no answer.
+  if (row.fromMe) {
+    const self = group ? "" : normalizeHandle(row.chatGuid.split(";-;")[1]!);
+    if (!self || normalizeHandle(row.ownHandle ?? "") !== self) return ignore("sent by the Mac's own account");
+  }
   // A DM has one other person, the one the card was sent to.
-  const sender = normalizeHandle(row.sender || (group ? "" : row.chatGuid.split(";-;")[1]!));
+  const sender = normalizeHandle((!row.fromMe && row.sender) || (group ? "" : row.chatGuid.split(";-;")[1]!));
   if (!sender) return ignore("no sender");
   if (group && !owners.some((o) => normalizeHandle(o) === sender)) return ignore("sent in a group by someone not in owners");
 

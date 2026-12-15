@@ -81,6 +81,7 @@ function load(config: Record<string, unknown> | undefined) {
       names = opts?.names;
     },
     registerService: (s) => services.push(s.id),
+    on() {},
     runtime: { state: { openKeyedStoreV2: (() => store) as never }, system: {} as never },
   };
   plugin.register(api);

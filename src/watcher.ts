@@ -330,8 +330,18 @@ export function createWatcher(deps: WatcherDeps) {
     timer.unref();
   }
 
+  /**
+   * Whether a message is a tap on one of our cards. The iMessage channel may
+   * pass such a message on as if it were a text.
+   */
+  async function isTap(guid: string): Promise<boolean> {
+    const card = source?.find(guid)?.card;
+    return typeof card?.id === "string" && isStoreKey(card.id) && (await deps.cards.lookup(card.id)) !== undefined;
+  }
+
   return {
     tick,
+    isTap,
     start(): void {
       stopped = false;
       running = tick().finally(schedule);
