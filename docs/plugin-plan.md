@@ -54,17 +54,27 @@ logged (redacted) and dropped. The payload never decides who answered.
 
 ```json5
 {
-  balloonId: "com.apple.messages.MSMessageExtensionBalloonPlugin:<TEAMID>:com.quietnebula.clawcards.messages", // default = the App Store app
-  imsgPath: "imsg",                       // imsg >= 0.22.0, with `imsg launch` running
-  chatDbPath: "~/Library/Messages/chat.db",
-  owners: ["+15551234567"],               // handles whose taps count
-  pollSeconds: 2,
-  checkFit: false                          // needs a simulator; off on servers
+  teamId: "ABCDE12345",       // the app's Apple Team ID; balloon id = MSMessageExtensionBalloonPlugin:<teamId>:com.quietnebula.clawcards.messages
+  // balloonId: "...",        // full override instead of teamId
+  imsgPath: "imsg",           // imsg >= 0.22.0, with `imsg launch` running
+  recipients: [],             // chats a card may go to besides the current iMessage conversation
+  sendTimeoutSeconds: 30,
+  // phase 3: owners, chatDbPath, pollSeconds
 }
 ```
 
-Defaulting `balloonId` to the shipped app's id is the "pairing": install the
-app on the phone, install the plugin on the Mac, done.
+The Team ID is kept out of the public repos (the iOS project keeps it in a
+gitignored xcconfig), so it's config, not a built-in default. The app's
+onboarding can show the exact config to paste.
+
+**Sending is limited** to the iMessage conversation the agent is in, or a
+chat listed in `recipients`, so a prompt-injected agent can't send cards to
+arbitrary people. Only the agent that sent a card may update it.
+
+**No runtime dependency on `openclaw`.** The entry is a plain object with
+`register` (accepted by OpenClaw's loader), and `src/host.ts` transcribes
+the few SDK types used. Tests drive the real entry with a fake API and a
+fake `imsg` executable.
 
 ## Repo layout
 
@@ -146,10 +156,10 @@ no-OpenClaw path.
    `imsg launch` must be running. `doctor` checks imsg ≥ 0.22.0 and the bridge.
    The README and `cardlib.py` still say it isn't upstream; fix those.
 
-**1. Core library** — `card.ts` validate + pack; golden fixture tests pass.
+**1. Core library** — done: `card.ts` validate + pack; golden fixture tests pass.
 
-**2. Send/update/validate tools** — with `state.ts`; dry-run mode for tests;
-`execFile` only.
+**2. Send/update/validate tools** — done: `tools.ts`, `imsg.ts` (`execFile`
+only), `store.ts` (gateway keyed store), `targets.ts`, `config.ts`.
 
 **3. Results** — `chat.db` watcher service, trust filter, `enqueueSessionEvent`
 into the sending session. Port `card_loop.py`'s round trip as an

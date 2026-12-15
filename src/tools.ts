@@ -1,0 +1,223 @@
+// The agent's tools: clawcards_validate, clawcards_send, clawcards_update.
+// Expected failures (a bad card, an unknown id, a chat that isn't allowed)
+// come back as { ok: false } with a message saying what to fix, so the model
+// can correct itself; only bugs throw.
+
+import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./card.ts";
+import type { Config } from "./config.ts";
+import type { AgentTool, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
+import { ImsgError, type Imsg } from "./imsg.ts";
+import type { SentCard } from "./store.ts";
+import { parseChatTarget, type ChatTarget } from "./targets.ts";
+
+export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update"] as const;
+
+export type ToolDeps = {
+  /** null when the config is incomplete: validate still works, sending explains what to set. */
+  config: Config | null;
+  configProblems: string[];
+  store: () => KeyedStore<SentCard>;
+  imsg: () => Imsg;
+  logger: PluginLogger;
+  now?: () => number;
+};
+
+type Details = { ok: boolean; [key: string]: unknown };
+
+const result = (text: string, details: Details): ToolResult<Details> => ({
+  content: [{ type: "text", text }],
+  details,
+});
+const fail = (text: string, extra: Record<string, unknown> = {}) => result(text, { ok: false, error: text, ...extra });
+
+const cardParam = {
+  type: "object",
+  description: "The card JSON (v2). See the clawcards skill for how to write one.",
+};
+
+function problemsText(errors: string[]): string {
+  const shown = errors.slice(0, 12).map((e) => `- ${e}`).join("\n");
+  const more = errors.length > 12 ? `\n- …and ${errors.length - 12} more` : "";
+  return `The card has ${errors.length} problem${errors.length === 1 ? "" : "s"}:\n${shown}${more}`;
+}
+
+/** Validate and pack, or a failure result to return as is. */
+function pack(card: unknown): { url: string; card: Card } | ToolResult<Details> {
+  const errors = cardErrors(card);
+  if (errors.length) return fail(problemsText(errors), { errors });
+  try {
+    return { url: cardUrl(card), card: card as Card };
+  } catch (e) {
+    if (e instanceof CardError) return fail(`${e.message}. Move detail into "expanded", or shorten it.`);
+    throw e;
+  }
+}
+
+const isFailure = (x: unknown): x is ToolResult<Details> => typeof x === "object" && x !== null && "content" in x;
+
+/** The iMessage conversation this tool call came from, if any. */
+function currentChat(ctx: ToolContext): ChatTarget | null {
+  const d = ctx.deliveryContext;
+  if (d?.channel !== "imessage" || !d.to) return null;
+  return parseChatTarget(d.to);
+}
+
+/** Serialize work per card id, so two updates to one card can't interleave. */
+function makeLocks() {
+  const tails = new Map<string, Promise<unknown>>();
+  return <T>(key: string, work: () => Promise<T>): Promise<T> => {
+    const run = (tails.get(key) ?? Promise.resolve()).then(work, work);
+    const tail = run.catch(() => {});
+    tails.set(key, tail);
+    void tail.then(() => tails.get(key) === tail && tails.delete(key));
+    return run;
+  };
+}
+
+export function createToolFactory(deps: ToolDeps): ToolFactory {
+  const now = deps.now ?? Date.now;
+  const lock = makeLocks();
+  const notConfigured = () =>
+    fail(`ClawCards isn't configured yet, so it can't send: ${deps.configProblems.join("; ")}. Then restart the gateway.`);
+
+  return (ctx: ToolContext): AgentTool[] => {
+    const validate: AgentTool = {
+      name: "clawcards_validate",
+      label: "Check a ClawCards card",
+      description:
+        "Check a ClawCards card without sending it: every problem with its path, or the packed size. " +
+        "clawcards_send runs the same check, so use this while drafting.",
+      parameters: { type: "object", additionalProperties: false, required: ["card"], properties: { card: cardParam } },
+      async execute(_id, params) {
+        const packed = pack((params as { card?: unknown }).card);
+        if (isFailure(packed)) return packed;
+        const compressed = packed.url.startsWith(DEFLATE);
+        return result(
+          `The card is valid: ${packed.url.length} of ${MAX_URL} bytes packed${compressed ? " (compressed)" : ""}.`,
+          { ok: true, bytes: packed.url.length, limit: MAX_URL, compressed },
+        );
+      },
+    };
+
+    const send: AgentTool = {
+      name: "clawcards_send",
+      label: "Send a ClawCards card",
+      description:
+        "Send a new ClawCards card into an iMessage chat, where the recipient's iPhone draws it with buttons. " +
+        "Goes to the iMessage conversation you're in unless `chat` names another allowed chat. " +
+        "Each card needs a new `id`; to change a sent card, use clawcards_update with the same id. " +
+        "Don't also send a text: the card's summary is its text fallback.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["card"],
+        properties: {
+          card: cardParam,
+          chat: {
+            type: "string",
+            description: "Chat to send to, if not the current iMessage conversation: a handle, chat_guid:…, chat_identifier:… or chat_id:…. Must be in the plugin's recipients.",
+          },
+        },
+      },
+      async execute(_id, params, signal) {
+        const p = params as { card?: unknown; chat?: unknown };
+        if (!deps.config) return notConfigured();
+        const config = deps.config;
+        const packed = pack(p.card);
+        if (isFailure(packed)) return packed;
+        const card = packed.card;
+
+        const here = currentChat(ctx);
+        let target: ChatTarget | null = here;
+        if (typeof p.chat === "string" && p.chat.trim()) {
+          target = parseChatTarget(p.chat);
+          if (!target) return fail(`"${p.chat}" isn't a chat target: use a handle, chat_guid:…, chat_identifier:… or chat_id:….`);
+          const allowed = config.recipients.map(parseChatTarget).some((r) => r?.key === target!.key);
+          if (target.key !== here?.key && !allowed) {
+            return fail(`Cards can go to the current iMessage conversation or to the plugin's recipients; ${target.raw} is neither. The owner can add it to plugins.entries.clawcards.config.recipients.`);
+          }
+        }
+        if (!target) {
+          return fail("No chat to send to: this conversation isn't iMessage. Pass `chat` (one of the plugin's recipients).");
+        }
+
+        return lock(card.id, async () => {
+          const store = deps.store();
+          const t = now();
+          const reserved = await store.registerIfAbsent(card.id, {
+            cardId: card.id, status: "sending", chat: target.raw, chatKey: target.key, guid: "", session: "",
+            summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey, sentAt: t, updatedAt: t, updates: 0,
+          });
+          if (!reserved) {
+            return fail(`A card with id "${card.id}" was already sent. To change it, call clawcards_update with that id; for a new card, use a new id.`);
+          }
+          let sent;
+          try {
+            sent = await deps.imsg().sendBalloon(
+              { target, balloonId: config.balloonId, url: packed.url, summary: card.summary },
+              signal,
+            );
+          } catch (e) {
+            await store.delete(card.id);
+            if (e instanceof ImsgError) return fail(e.message);
+            throw e;
+          }
+          await store.register(card.id, {
+            cardId: card.id, status: "sent", chat: target.raw, chatKey: target.key, guid: sent.guid, session: sent.session,
+            summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey, sentAt: t, updatedAt: t, updates: 0,
+          });
+          deps.logger.info(`clawcards: sent card ${card.id}`);
+          const caveat = sent.session ? "" : " imsg returned no session, so this card can't be updated in place.";
+          return result(`Sent card "${card.id}".${caveat}`, { ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session) });
+        });
+      },
+    };
+
+    const update: AgentTool = {
+      name: "clawcards_update",
+      label: "Update a ClawCards card",
+      description:
+        "Replace a card you sent, in place in the same bubble: live status (queued, 60%, done), or closing a card " +
+        "after an answer (\"actions\": [] and a header badge with the outcome). Keep the same `id` and `summary`.",
+      parameters: { type: "object", additionalProperties: false, required: ["card"], properties: { card: cardParam } },
+      async execute(_id, params, signal) {
+        if (!deps.config) return notConfigured();
+        const config = deps.config;
+        const packed = pack((params as { card?: unknown }).card);
+        if (isFailure(packed)) return packed;
+        const card = packed.card;
+
+        return lock(card.id, async () => {
+          const store = deps.store();
+          const prior = await store.lookup(card.id);
+          if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
+          if (prior.status !== "sent") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
+          if (prior.agentId && ctx.agentId && prior.agentId !== ctx.agentId) {
+            return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
+          }
+          if (!prior.session || !prior.guid) return fail(`Card "${card.id}" can't be updated in place: imsg didn't return its session.`);
+          const target = parseChatTarget(prior.chat);
+          if (!target) return fail(`Card "${card.id}" has an unreadable chat on record.`);
+
+          try {
+            await deps.imsg().sendBalloon(
+              { target, balloonId: config.balloonId, url: packed.url, summary: card.summary, session: prior.session, replaceGuid: prior.guid },
+              signal,
+            );
+          } catch (e) {
+            if (e instanceof ImsgError) return fail(e.message);
+            throw e;
+          }
+          await store.register(card.id, { ...prior, updatedAt: now(), updates: prior.updates + 1 });
+          const note =
+            card.summary === prior.summary
+              ? ""
+              : ` Note: Messages keeps the first summary ("${prior.summary}") as the label; put state in the card instead.`;
+          return result(`Updated card "${card.id}".${note}`, { ok: true, cardId: card.id, updates: prior.updates + 1 });
+        });
+      },
+    };
+
+    return [validate, send, update];
+  };
+}
