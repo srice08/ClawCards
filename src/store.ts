@@ -6,7 +6,8 @@ import type { KeyedStore } from "./host.ts";
 
 export type SentCard = {
   cardId: string;
-  status: "sending" | "sent";
+  /** "unknown": imsg may have delivered it (timeout, unreadable result); not updatable. */
+  status: "sending" | "sent" | "unknown";
   /** The chat as named when sending, and its comparison key. */
   chat: string;
   chatKey: string;

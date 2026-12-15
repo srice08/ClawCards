@@ -3,6 +3,8 @@
 // loading us; parseConfig repeats the checks so a bad value fails with a
 // message that says how to fix it, and fills in defaults.
 
+import { parseChatTarget } from "./targets.ts";
+
 export const APP_NAME = "ClawCards";
 export const MESSAGES_BUNDLE_ID = "com.quietnebula.clawcards.messages";
 export const BALLOON_PREFIX = "com.apple.messages.MSMessageExtensionBalloonPlugin:";
@@ -39,6 +41,10 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
   const recipients = c.recipients ?? [];
   if (!Array.isArray(recipients) || !recipients.every((r) => typeof r === "string" && r.trim())) {
     problems.push(`${where}.recipients must be a list of chat targets`);
+  } else {
+    for (const r of recipients as string[]) {
+      if (!parseChatTarget(r)) problems.push(`${where}.recipients: "${r}" isn't a chat target (a handle, chat_guid:…, chat_identifier:… or chat_id:<number>)`);
+    }
   }
   const timeout = c.sendTimeoutSeconds ?? 30;
   if (typeof timeout !== "number" || !(timeout >= 5 && timeout <= 300)) {

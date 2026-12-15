@@ -53,6 +53,14 @@ function pack(card: unknown): { url: string; card: Card } | ToolResult<Details> 
   }
 }
 
+function idTaken(id: string, prior: SentCard | undefined): string {
+  if (prior?.status === "sending") return `Card "${id}" is being sent right now; wait for that, or use a new id.`;
+  if (prior?.status === "unknown") {
+    return `A card with id "${id}" may already have arrived (its send didn't confirm). Use a new id for a new card.`;
+  }
+  return `A card with id "${id}" was already sent. To change it, call clawcards_update with that id; for a new card, use a new id.`;
+}
+
 const isFailure = (x: unknown): x is ToolResult<Details> => typeof x === "object" && x !== null && "content" in x;
 
 /** The iMessage conversation this tool call came from, if any. */
@@ -129,7 +137,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
 
         const here = currentChat(ctx);
         let target: ChatTarget | null = here;
-        if (typeof p.chat === "string" && p.chat.trim()) {
+        if (p.chat !== undefined && (typeof p.chat !== "string" || !p.chat.trim())) {
+          return fail("`chat` must be a chat target string (a handle, chat_guid:…, chat_identifier:… or chat_id:…), or left out for the current conversation.");
+        }
+        if (typeof p.chat === "string") {
           target = parseChatTarget(p.chat);
           if (!target) return fail(`"${p.chat}" isn't a chat target: use a handle, chat_guid:…, chat_identifier:… or chat_id:….`);
           const allowed = config.recipients.map(parseChatTarget).some((r) => r?.key === target!.key);
@@ -144,13 +155,15 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         return lock(card.id, async () => {
           const store = deps.store();
           const t = now();
-          const reserved = await store.registerIfAbsent(card.id, {
-            cardId: card.id, status: "sending", chat: target.raw, chatKey: target.key, guid: "", session: "",
+          const record = (status: SentCard["status"], guid = "", session = ""): SentCard => ({
+            cardId: card.id, status, chat: target.raw, chatKey: target.key, guid, session,
             summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey, sentAt: t, updatedAt: t, updates: 0,
           });
-          if (!reserved) {
-            return fail(`A card with id "${card.id}" was already sent. To change it, call clawcards_update with that id; for a new card, use a new id.`);
-          }
+          // The reservation outlives the send by a margin and then expires, so
+          // a gateway restart mid-send can't pin the id for 30 days.
+          const reserved = await store.registerIfAbsent(card.id, record("sending"), { ttlMs: config.sendTimeoutMs + 120_000 });
+          if (!reserved) return fail(idTaken(card.id, await store.lookup(card.id)));
+
           let sent;
           try {
             sent = await deps.imsg().sendBalloon(
@@ -158,14 +171,30 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               signal,
             );
           } catch (e) {
-            await store.delete(card.id);
-            if (e instanceof ImsgError) return fail(e.message);
-            throw e;
+            if (!(e instanceof ImsgError)) {
+              await store.delete(card.id);
+              throw e;
+            }
+            if (!e.uncertain) {
+              await store.delete(card.id);
+              return fail(e.message);
+            }
+            // It may have arrived: keep the id so a retry can't send it twice.
+            await store.register(card.id, record("unknown"));
+            return fail(
+              `${e.message}. Don't send it again with id "${card.id}": if it didn't arrive, send it as a new card with a new id.`,
+              { maybeSent: true },
+            );
           }
-          await store.register(card.id, {
-            cardId: card.id, status: "sent", chat: target.raw, chatKey: target.key, guid: sent.guid, session: sent.session,
-            summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey, sentAt: t, updatedAt: t, updates: 0,
-          });
+          try {
+            await store.register(card.id, record("sent", sent.guid, sent.session));
+          } catch (e) {
+            deps.logger.error(`clawcards: card ${card.id} was sent but couldn't be recorded: ${(e as Error).message}`);
+            return result(
+              `Sent card "${card.id}", but it couldn't be recorded, so it can't be updated and taps on it won't come back.`,
+              { ok: true, cardId: card.id, guid: sent.guid, updatable: false },
+            );
+          }
           deps.logger.info(`clawcards: sent card ${card.id}`);
           const caveat = sent.session ? "" : " imsg returned no session, so this card can't be updated in place.";
           return result(`Sent card "${card.id}".${caveat}`, { ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session) });
@@ -191,8 +220,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const store = deps.store();
           const prior = await store.lookup(card.id);
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
-          if (prior.status !== "sent") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
-          if (prior.agentId && ctx.agentId && prior.agentId !== ctx.agentId) {
+          if (prior.status === "sending") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
+          if (prior.status === "unknown") {
+            return fail(`Card "${card.id}" can't be updated: its send didn't confirm, so there's nothing to replace. Send a new card with a new id.`);
+          }
+          // Fail closed: a missing agent id on either side matches only another missing one.
+          if ((prior.agentId ?? null) !== (ctx.agentId ?? null)) {
             return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
           }
           if (!prior.session || !prior.guid) return fail(`Card "${card.id}" can't be updated in place: imsg didn't return its session.`);
