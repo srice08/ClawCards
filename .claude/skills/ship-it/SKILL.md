@@ -62,3 +62,8 @@ renderer; Lobster-specific cards and wiring belong in lobster-config.
    posts the result as the `ci/local` status. Put its SUMMARY in the
    Evidence table, confirm with `gh pr checks <n>`, and fix failures on the
    same branch. Never merge; the owner merges.
+   - **After a merge**, run `bash scripts/ci-local.sh --post origin/main`:
+     nothing else checks `main`.
+   - **Never run it on an outside contributor's pull request.** It runs the
+     commit's code on this Mac with the owner's logins. Read the diff and
+     ask the owner first.
