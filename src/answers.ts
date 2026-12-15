@@ -45,6 +45,8 @@ function inputNames(nodes: unknown): string[] {
   ]);
 }
 
+const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 32);
+
 /**
  * Identifies a card's content whoever encoded it. The app re-encodes the
  * card it answers and writes out defaults (`"multi":false`), so false and
@@ -57,7 +59,7 @@ export function fingerprint(card: Json): string {
     return Object.fromEntries(Object.entries(x).filter(([, v]) => v !== false && v !== null).map(([k, v]) => [k, plain(v)]));
   };
   const { result: _, ...rest } = card;
-  return createHash("sha256").update(canonicalJson(plain(rest))).digest("hex").slice(0, 32);
+  return hash(canonicalJson(plain(rest)));
 }
 
 /** What we need to remember about a card we send, to judge answers to it. */
@@ -103,10 +105,15 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   if (!record) return ignore("no card with that id was sent");
   if (!row.chatGuid) return hold("not in a chat yet");
   if (record.status === "sending") return hold("the card's send isn't confirmed");
-  if (record.status === "unknown") return ignore("the card's send never confirmed");
 
   // Whose answer, to which card: from the row and our record only.
-  if (!record.guid || row.answersGuid !== record.guid) return ignore("answers a message we didn't send");
+  // A send that never confirmed left us no guid. The card coming back with
+  // exactly the content we sent, from the chat we sent it to, shows it arrived.
+  const unconfirmed = record.status === "unknown";
+  const ours = unconfirmed
+    ? row.answersGuid !== "" && (record.versions ?? []).some((v) => v.print === fingerprint(row.card!))
+    : record.guid !== "" && row.answersGuid === record.guid;
+  if (!ours) return ignore("answers a message we didn't send");
   if (record.chatKey !== chatKey(row.chatGuid) && record.chatKey !== `rowid:${row.chatRowid}`) return ignore("wrong chat");
   const group = !row.chatGuid.includes(";-;");
   // A DM has one other person, the one the card was sent to.
@@ -142,7 +149,7 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
     kind: "accept",
     answer: {
       // A guess gets its own claim, so it can't use up a real version's answer.
-      claim: `${record.guid}#${uncertain ? `?${print}` : version.n}`,
+      claim: `${unconfirmed ? `id:${hash(record.cardId)}` : record.guid}#${uncertain ? `?${print}` : version.n}`,
       version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
     },
   };
@@ -186,7 +193,9 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
       : answer.superseded
       ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
       : []),
-    `Act on it, then show the outcome by updating card "${record.cardId}" with clawcards_update (buttons removed, a badge with the result).`,
+    record.session
+      ? `Act on it, then show the outcome by updating card "${record.cardId}" with clawcards_update (buttons removed, a badge with the result).`
+      : "Act on it, then reply in a message: this card can't be updated.",
   ].join("\n");
 }
 

@@ -7,7 +7,7 @@ import type { KeyedStore, PluginApi } from "./host.ts";
 import type { Delivery } from "./answers.ts";
 import { openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
-import { DELIVERIES, POSITION, STORE, type SentCard } from "./store.ts";
+import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, reservationMs, TOOL_NAMES } from "./tools.ts";
 import { createWatcher } from "./watcher.ts";
 
@@ -56,6 +56,7 @@ const plugin = {
           cards: cards(),
           deliveries: api.runtime.state.openKeyedStoreV2<Delivery>(DELIVERIES),
           position: api.runtime.state.openKeyedStoreV2<{ rowid: number }>(POSITION),
+          taps: api.runtime.state.openKeyedStoreV2<{ claim: string }>(TAPS),
           events: api.runtime.system,
           owners: config.owners,
           logger: api.logger,

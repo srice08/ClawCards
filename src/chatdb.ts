@@ -11,8 +11,8 @@ import { MAX_PAYLOAD, payloadUrl } from "./payload.ts";
 export interface AnswerSource {
   /** The newest row id, where a first run starts. */
   latest(): number;
-  /** The newest row from before a time (seconds since 1970), or 0. */
-  before(seconds: number): number;
+  /** Where to start to see everything dated from a time on (seconds since 1970). */
+  startFor(seconds: number): number;
   /** Rows after `rowid`, oldest first. */
   after(rowid: number, limit: number): TapRow[];
   close(): void;
@@ -31,7 +31,7 @@ const QUERY = `
   LEFT JOIN chat c ON c.ROWID = cmj.chat_id
   WHERE m.balloon_bundle_id = ? AND m.associated_message_type IN (2, 3)
     AND m.is_from_me = 0 AND m.ROWID > ?
-  ORDER BY m.ROWID LIMIT ?`;
+  ORDER BY m.ROWID, c.ROWID LIMIT ?`;
 
 /** The card in a payload; null when there isn't one we can read. */
 export function payloadCard(payload: unknown): Record<string, unknown> | null {
@@ -52,10 +52,14 @@ export async function openChatDb(path: string, balloonId: string): Promise<Answe
     const query = db.prepare(QUERY);
     const max = db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS latest FROM message");
     // Dates are nanoseconds since 2001, beyond a JS integer: compare in SQL.
-    const before = db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS latest FROM message WHERE date < (CAST(? AS INTEGER) - 978307200) * 1000000000");
+    // By the first such row: old messages synced late have high row ids.
+    const first = db.prepare("SELECT MIN(ROWID) AS first FROM message WHERE date >= (CAST(? AS INTEGER) - 978307200) * 1000000000");
     return {
       latest: () => Number(max.get()!.latest),
-      before: (seconds) => Number(before.get(Math.floor(seconds))!.latest),
+      startFor: (seconds) => {
+        const row = first.get(Math.floor(seconds))!;
+        return row.first === null ? Number(max.get()!.latest) : Number(row.first) - 1;
+      },
       after: (rowid, limit) =>
         // One at a time, so a batch of large payloads is never all in memory.
         Array.from(query.iterate(balloonId, rowid, limit), (r) => {

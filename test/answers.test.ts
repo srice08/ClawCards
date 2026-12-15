@@ -95,7 +95,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const events: Event[] = [];
   const logs: string[] = [];
   const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settles: true, outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
-  const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>() };
+  const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>(), taps: memoryStore<{ claim: string }>() };
   const log = (m: string) => void logs.push(m);
   const inFlight = new Map<string, Promise<void>>();
   const make = (shared = false) => createWatcher({
@@ -189,6 +189,11 @@ describe("which answers count", () => {
     assert.match(reason(row(), record({ chatKey: "rowid:2" })), /wrong chat/);
     assert.match(reason(row({ answersGuid: "OTHER" })), /didn't send/);
     assert.match(reason(row({ answersGuid: "" }), record({ guid: "" })), /didn't send/);
+    // An unconfirmed send has no guid: only its exact content shows it arrived.
+    const unknown = record({ status: "unknown", guid: "", session: "" });
+    assert.equal(reason(row(), unknown), "accept");
+    assert.match(reason(row({ card: { ...card({ footer: "x" }), result: { actionId: "yes" } } }), unknown), /didn't send/);
+    assert.match(reason(row({ chatGuid: "any;-;+15550000002" }), unknown), /wrong chat/);
     assert.match(reason(row(), record({ status: "sending" })), /^hold/);
     assert.equal(judge(row(), undefined, []).kind, "ignore");
     assert.equal(judge(row({ card: null }), record(), []).kind, "ignore");
@@ -316,6 +321,8 @@ describe("watcher", () => {
       await s.tick();
     }
     assert.equal(s.logs.filter((l) => l.includes(`row ${rowid}`)).length, 1);
+    s.control.now = HOLD_MS * 3;
+    await s.tick();
     assert.equal((await s.stores.position.lookup("chat.db"))!.rowid, rowid + 1);
   });
 
@@ -437,6 +444,81 @@ describe("watcher", () => {
     }
   });
 
+  test("a finished turn is never started again, even if recording it fails", async () => {
+    const s = setup();
+    await s.tick();
+    const register = s.stores.deliveries.register;
+    let broken = true;
+    s.stores.deliveries.register = (k, v) => (broken && v.status === "delivered" ? Promise.reject(new Error("locked")) : register(k, v));
+    s.restart();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    s.control.now = 10_000;
+    await s.tick();
+    broken = false;
+    s.control.now = 20_000;
+    await s.tick();
+    assert.deepEqual((await s.stores.deliveries.entries()).map((e) => e.value.status), ["delivered"]);
+    assert.equal(s.events.length, 1);
+  });
+
+  test("a turn cancelled by a shutdown is told again at the next start, one cancelled by a person isn't", async () => {
+    for (const [wait, turns] of [[1000, 2], [60_000, 1]] as const) {
+      const s = setup();
+      await s.tick();
+      s.control.outcome = "cancelled";
+      s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+      await s.tick();
+      s.control.outcome = "completed";
+      s.control.now = wait;
+      await s.tick();
+      s.restart();
+      await s.tick();
+      assert.equal(s.events.length, turns);
+    }
+  });
+
+  test("a tap keeps the version it counted for when its row is read again", async () => {
+    const b = card({ footer: "b" });
+    const s = setup();
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    await s.stores.cards.register("dinner", record({ versions: [cardVersion(card(), 0), cardVersion(b, 1), cardVersion(card(), 2)] }));
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 2, "a real second tap on the re-sent version counts");
+  });
+
+  test("reopening chat.db mid-turn doesn't deliver again, and nothing starts after stop", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.settles = false;
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    const lookup = s.stores.position.register;
+    s.stores.position.register = () => Promise.reject(new Error("locked"));
+    s.control.now = HOLD_MS;
+    await s.tick();
+    s.stores.position.register = lookup;
+    await s.tick();
+    assert.equal(s.events.length, 1);
+
+    const t = setup();
+    await t.tick();
+    const w = t.restart();
+    t.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    w.start();
+    await w.stop();
+    assert.equal(t.events.length, 0);
+    t.restart();
+    await t.tick();
+    assert.equal(t.events.length, 1);
+  });
+
   test("starts at most two turns for one tap, also across restarts", async () => {
     const s = setup();
     await s.tick();
@@ -478,7 +560,9 @@ describe("watcher", () => {
     s.chat.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 450)
       INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, balloon_bundle_id, handle_id)
       SELECT 'JUNK-' || i, 0, 0, 'X', 2, '${BALLOON}', 2 FROM n`);
-    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    const { rowid } = s.chat.tap({ url: answered(card(), { actionId: "yes" }), chat: 2 });
+    for (let i = 0; i < 300; i++) s.chat.db.prepare("INSERT INTO chat_message_join VALUES (2, ?)").run(rowid);
+    s.chat.db.prepare("INSERT INTO chat_message_join VALUES (1, ?)").run(rowid);
     await s.tick();
     assert.equal(s.events.length, 1);
   });
@@ -493,8 +577,10 @@ describe("watcher", () => {
       return (await s.stores.position.lookup("chat.db"))!.rowid;
     };
     assert.equal(await at(HOLD_MS), 100);
-    // A card row filled in after it was inserted is still seen.
+    // A card row filled in after it was inserted, and after a later one was
+    // read, is still seen.
     const tap = s.chat.tap({ url: answered(card(), { actionId: "yes" }), balloon: "later" });
+    s.chat.tap({ url: answered(card(), { actionId: "nope" }) });
     assert.equal(await at(HOLD_MS * 2), Number(lastInsertRowid));
     s.chat.db.prepare("UPDATE message SET balloon_bundle_id = ? WHERE ROWID = ?").run(BALLOON, tap.rowid);
     await at(HOLD_MS * 2 + 1);
@@ -587,6 +673,16 @@ describe("chat.db reader", () => {
       .map(({ value: _v, renderer: _r, ...r }: Record<string, unknown>) => r);
     assert.equal(ours.length, 3);
     assert.deepEqual(ours, theirs);
+  });
+
+  test("starts at the first message dated late enough, whatever was synced after it", async () => {
+    const chat = chatDb();
+    const { rowid } = chat.tap({ url: answered(card(), { actionId: "yes" }), at: T0 });
+    chat.tap({ url: answered(card(), { actionId: "yes" }), at: T0 - 9_000_000 });
+    const source = await openChatDb(chat.path, BALLOON);
+    assert.equal(source.startFor(T0 - 60), rowid - 1);
+    assert.equal(source.startFor(T0 + 60), rowid + 1);
+    source.close();
   });
 
   test("opens the database read-only, and sees rows Messages adds later", async () => {
