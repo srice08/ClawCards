@@ -31,7 +31,7 @@ match the sending code.
 
 Messages on a Mac can't draw cards; there, the card's `summary` stands in
 for it. Write the summary so it makes sense alone, and treat a typed answer
-like a tap. Only the first answer counts. Don't send a separate text with
+like a tap. Only the first answer to each version counts. Don't send a separate text with
 the card: it lands on the iPhone too, beside the card.
 
 ## Quick start
@@ -592,7 +592,8 @@ A tap on a round-trip action comes back as an update to the card, with a
 **Trust.** A result has exactly the trust of a text reply from the same
 sender. Decide who answered from the sender handle and chat that `chat.db`
 reports, never from anything in the card. Count a result only if it
-answers a card you sent (by message guid), once, and before `exp`.
+answers a card you sent (by message guid), once for each version of the
+card, and before `exp`.
 
 ## Updating a card in place
 

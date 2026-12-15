@@ -31,10 +31,10 @@
       "./dist/index.js"
     ],
     "compat": {
-      "pluginApi": ">=2026.11.11"
+      "pluginApi": ">=2026.10.4"
     },
     "install": {
-      "minHostVersion": ">=2026.11.11"
+      "minHostVersion": ">=2026.10.4"
     }
   }
 }

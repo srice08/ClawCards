@@ -6,7 +6,7 @@
     "productivity"
   ],
   "activation": {
-    "onStartup": false
+    "onStartup": true
   },
   "contracts": {
     "tools": [
@@ -44,6 +44,23 @@
         "minimum": 5,
         "maximum": 300,
         "description": "Default 30."
+      },
+      "owners": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Phone numbers (with country code, +1…) or email addresses whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer."
+      },
+      "chatDbPath": {
+        "type": "string",
+        "description": "Messages' database, read for answers. Default ~/Library/Messages/chat.db."
+      },
+      "pollSeconds": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 60,
+        "description": "How often to look for answers. Default 2."
       }
     }
   }

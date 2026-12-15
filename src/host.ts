@@ -57,15 +57,62 @@ export type KeyedStore<T> = {
   entries(): Promise<{ key: string; value: T }[]>;
 };
 
+/** src/plugins/runtime/runtime-session-events.ts and session-event-contract.ts (what we pass and read) */
+export type SessionEvents = {
+  /** Starts a turn in the session. `accepted` is admission; `settled`, the turn's end. */
+  enqueueSessionEvent: (
+    text: string,
+    options: { agentId: string; sessionKey: string; deliveryContext?: DeliveryContext; createIfMissing?: true },
+  ) => {
+    accepted: Promise<{ ok: true } | { ok: false; error: string }>;
+    settled: Promise<{ status: "completed" | "failed" | "cancelled" }>;
+  };
+};
+
+/**
+ * How a plugin wakes an agent on older gateways (2026.10.4
+ * src/plugins/runtime/system-events.ts, src/infra/session-event-wake.ts).
+ */
+export type LegacyWake = {
+  /** False when it wasn't queued. */
+  enqueueSystemEvent: (
+    text: string,
+    options: { agentId: string; sessionKey: string; contextKey?: string; deliveryContext?: DeliveryContext },
+  ) => boolean;
+  requestHeartbeat: (options: {
+    source: "hook"; intent: "immediate"; reason: string;
+    agentId: string; sessionKey: string; heartbeat: { target: string };
+  }) => void;
+};
+
+export type OpenKeyedStore = <T>(options: { namespace: string; maxEntries: number; defaultTtlMs?: number }) => KeyedStore<T>;
+
+/** src/plugins/plugin-registration.types.ts (OpenClawPluginService) */
+export type PluginService = {
+  id: string;
+  start: () => void | Promise<void>;
+  stop?: () => void | Promise<void>;
+};
+
 /** src/plugins/types.ts (OpenClawPluginApi, the members we use) */
 export type PluginApi = {
   id: string;
   pluginConfig?: Record<string, unknown>;
   logger: PluginLogger;
   registerTool: (tool: AgentTool | ToolFactory, opts?: { name?: string; names?: string[] }) => void;
+  registerService: (service: PluginService) => void;
+  /** src/plugins/hook-types.ts: handled ends the message before the model sees it. */
+  on: (
+    hook: "before_dispatch",
+    handler: (event: { messageId?: string; content: string; channel?: string }) => Promise<{ handled: true } | undefined>,
+  ) => void;
   runtime: {
+    /** The first from about 2026.11; the others before it (see legacy.ts). */
+    system: Partial<SessionEvents> & Partial<LegacyWake>;
     state: {
-      openKeyedStoreV2: <T>(options: { namespace: string; maxEntries: number; defaultTtlMs?: number }) => KeyedStore<T>;
+      openKeyedStoreV2?: OpenKeyedStore;
+      /** The same methods, under the name used before V2. */
+      openKeyedStore?: OpenKeyedStore;
     };
   };
 };

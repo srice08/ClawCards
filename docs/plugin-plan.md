@@ -47,8 +47,13 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 
 **Trust model, enforced in code** (README "Trust model"): a result counts only
 if it answers a guid this plugin sent, comes from the chat that card was sent
-to, from a handle in `owners`, once, and before `exp`. Everything else is
-logged (redacted) and dropped. The payload never decides who answered.
+to, names an action the card offered, and was sent before `exp`. In a direct
+chat the person it was sent to can answer; in a group, only handles in
+`owners`. One answer counts **per version** of a card, not per card: every
+update points back at the original message, so a multi-step card is answered
+several times under one guid. A tap on a replaced version still reaches the
+agent, marked as such. Everything else is logged (redacted) and dropped. The
+payload never decides who answered; labels and values come from our record.
 
 ### Config (`configSchema`, read via `api.pluginConfig`)
 
@@ -59,7 +64,9 @@ logged (redacted) and dropped. The payload never decides who answered.
   imsgPath: "imsg",           // imsg >= 0.22.0, with `imsg launch` running
   recipients: [],             // chats a card may go to besides the current iMessage conversation
   sendTimeoutSeconds: 30,
-  // phase 3: owners, chatDbPath, pollSeconds
+  owners: [],                 // in a group chat, only these handles' answers count
+  chatDbPath: "~/Library/Messages/chat.db",
+  pollSeconds: 2,
 }
 ```
 
@@ -139,9 +146,8 @@ no-OpenClaw path.
    and a row with no text is dropped as "empty body"
    (`extensions/imessage/src/monitor/inbound-processing.ts`). **So the plugin
    owns a read-only `chat.db` watcher** (`registerService`), as `cardlib.py`
-   does. Check on a real phone: if answer rows carry placeholder text (e.g.
-   U+FFFC), they'd reach the agent as junk; if so, drop them with a
-   `before_channel_ingress` hook.
+   does. A row of placeholder characters (U+FFFC) isn't dropped, though, and
+   real taps have them: see phase 3.
    Later, upstream: ask imsg to include `payload_data` for third-party
    balloons, so the channel could carry answers itself.
 3. **Waking the agent:** `api.runtime.system.enqueueSessionEvent(text,
@@ -167,9 +173,29 @@ no-OpenClaw path.
 **2. Send/update/validate tools** — done: `tools.ts`, `imsg.ts` (`execFile`
 only), `store.ts` (gateway keyed store), `targets.ts`, `config.ts`.
 
-**3. Results** — `chat.db` watcher service, trust filter, `enqueueSessionEvent`
-into the sending session. Port `card_loop.py`'s round trip as an
-integration test against a fixture `chat.db`.
+**3. Results** — done: `watcher.ts` (poll, claim, deliver), `answers.ts` (the
+trust rules), `chatdb.ts` (read-only `node:sqlite`), `payload.ts` (the
+archived URL in `payload_data`).
+- An accepted answer is claimed and stored with its text before delivery, and
+  isn't done until the agent's turn ends: the gateway's queue is in memory.
+  If a turn fails or the gateway stops, the agent is told once more, marked as
+  a possible repeat. Two turns is the most one tap can start.
+- The agent's turn uses `createIfMissing`: a card may be answered after its
+  session was reset, so the text stands alone.
+- A tap's text is empty or only placeholder characters (U+FFFD U+FFFC on a
+  real tap, lobster-config 2026-12-04). OpenClaw drops only empty messages,
+  so a `before_dispatch` hook ends the others before they start a turn about
+  nothing. Only taps on cards this plugin sent.
+- **Older gateways, from 2026.10.4** (`legacy.ts`): before
+  `enqueueSessionEvent`, an answer is queued with `enqueueSystemEvent` and
+  woken with `requestHeartbeat`, as OpenClaw's Slack buttons did. No receipt
+  there (an answer stays open for ten minutes), so a turn that fails isn't retried. Delete it when the floor moves.
+- Limits: the gateway must run on the Mac with Messages, with Full Disk
+  Access.
+- **Whose Apple ID:** OpenClaw suggests a dedicated one for the Mac but
+  doesn't require it. On a shared one, the Mac's own messages count only in a
+  chat with oneself, as in OpenClaw's iMessage channel; the owner's taps
+  elsewhere look like the agent's own and are ignored.
 
 **4. Skill** — `SKILL.md` from `docs/cards.md`, OpenClaw `metadata.openclaw`
 frontmatter, guide checker extended.

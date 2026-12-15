@@ -3,7 +3,8 @@
 // loading us; parseConfig repeats the checks so a bad value fails with a
 // message that says how to fix it, and fills in defaults.
 
-import { parseChatTarget } from "./targets.ts";
+import { homedir } from "node:os";
+import { normalizeHandle, parseChatTarget } from "./targets.ts";
 
 export const APP_NAME = "ClawCards";
 export const MESSAGES_BUNDLE_ID = "com.quietnebula.clawcards.messages";
@@ -16,6 +17,10 @@ export type Config = {
   /** Chats a card may go to besides the conversation the agent is in. */
   recipients: string[];
   sendTimeoutMs: number;
+  /** In a group chat, only these people's answers count. */
+  owners: string[];
+  chatDbPath: string;
+  pollMs: number;
 };
 
 export type ParsedConfig = { ok: true; config: Config } | { ok: false; problems: string[] };
@@ -44,11 +49,23 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
   } else {
     for (const r of recipients as string[]) {
       if (!parseChatTarget(r)) problems.push(`${where}.recipients: "${r}" isn't a chat target (a handle, chat_guid:…, chat_identifier:… or chat_id:<number>)`);
+      else if (/^dm:\d+$/.test(parseChatTarget(r)!.key)) problems.push(`${where}.recipients: "${r}" needs its country code (+1…)`);
     }
   }
   const timeout = c.sendTimeoutSeconds ?? 30;
   if (typeof timeout !== "number" || !(timeout >= 5 && timeout <= 300)) {
     problems.push(`${where}.sendTimeoutSeconds must be a number from 5 to 300`);
+  }
+
+  const owners = c.owners ?? [];
+  // Messages names people by +<country code><number> or email. A number
+  // without the code never matches, and its answers would be dropped.
+  if (!Array.isArray(owners) || !owners.every((o) => typeof o === "string" && /^(\+\d+|[^\s;:]+@[^\s;:]+)$/.test(normalizeHandle(o)))) {
+    problems.push(`${where}.owners must be a list of phone numbers with their country code (+1…) or email addresses`);
+  }
+  const poll = c.pollSeconds ?? 2;
+  if (typeof poll !== "number" || !(poll >= 1 && poll <= 60)) {
+    problems.push(`${where}.pollSeconds must be a number from 1 to 60`);
   }
 
   if (problems.length) return { ok: false, problems };
@@ -59,6 +76,9 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
       imsgPath: str("imsgPath") || "imsg",
       recipients: (recipients as string[]).map((r) => r.trim()),
       sendTimeoutMs: (timeout as number) * 1000,
+      owners: (owners as string[]).map((o) => o.trim()),
+      chatDbPath: (str("chatDbPath") || "~/Library/Messages/chat.db").replace(/^~(?=\/)/, () => homedir()),
+      pollMs: (poll as number) * 1000,
     },
   };
 }
@@ -88,5 +108,13 @@ export const configSchema = {
         "Chats a card may be sent to besides the iMessage conversation the agent is in: handles, chat_guid:…, chat_identifier:… or chat_id:….",
     },
     sendTimeoutSeconds: { type: "number", minimum: 5, maximum: 300, description: "Default 30." },
+    owners: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Phone numbers (with country code, +1…) or email addresses whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer.",
+    },
+    chatDbPath: { type: "string", description: "Messages' database, read for answers. Default ~/Library/Messages/chat.db." },
+    pollSeconds: { type: "number", minimum: 1, maximum: 60, description: "How often to look for answers. Default 2." },
   },
 } as const;

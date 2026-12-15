@@ -1,0 +1,219 @@
+// Deciding whether a tap counts, and what to tell the agent about it. Pure
+// functions: the watcher (watcher.ts) does the reading and delivering.
+//
+// The trust rule (README "Trust model"): a tap is worth exactly a text reply
+// from the same person in the same chat. Who answered comes from the row's
+// sender and chat. The payload only says which offered action they chose
+// and what they typed; everything else in the event is our own record.
+
+import { createHash } from "node:crypto";
+import { canonicalJson } from "./card.ts";
+import type { DeliveryContext } from "./host.ts";
+import type { CardVersion, SentCard } from "./store.ts";
+import { chatKey, normalizeHandle } from "./targets.ts";
+
+/** A row of chat.db that answers (or claims to answer) one of our cards. */
+export type TapRow = {
+  rowid: number;
+  guid: string;
+  /** The card message it answers: the original's guid, also after updates. */
+  answersGuid: string;
+  sender: string;
+  chatRowid: number | null;
+  chatGuid: string;
+  /** Seconds since 1970. */
+  sentAt: number;
+  /** Decoded from payload_data; null when it has no card we can read. */
+  card: Record<string, unknown> | null;
+  /** payload_data isn't there (yet). */
+  empty?: boolean;
+  /** Sent from the Mac's own Apple ID, perhaps on another device. */
+  fromMe?: boolean;
+  /** The account's own handle the message went through. */
+  ownHandle?: string;
+};
+
+type Json = Record<string, unknown>;
+const isObject = (x: unknown): x is Json => typeof x === "object" && x !== null && !Array.isArray(x);
+const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
+
+const INPUTS = new Set(["chips", "choice", "checklist", "field", "toggle"]);
+const LOCAL_KINDS = new Set(["expand", "local"]); // never sent back
+const MAX_TEXT = 4000; // per input, in what the agent sees
+
+function inputNames(nodes: unknown): string[] {
+  return list(nodes).filter(isObject).flatMap((n) => [
+    ...(INPUTS.has(String(n.type)) && typeof n.name === "string" ? [n.name] : []),
+    ...inputNames(n.children),
+    ...list(n.tabs).filter(isObject).flatMap((t) => inputNames(t.children)),
+  ]);
+}
+
+const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 32);
+
+/**
+ * Identifies a card's content whoever encoded it. The app re-encodes the
+ * card it answers and writes out defaults (`"multi":false`), so false and
+ * null fields are dropped on both sides, and so is the answer itself.
+ */
+export function fingerprint(card: Json): string {
+  const plain = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(plain);
+    if (!isObject(x)) return x;
+    return Object.fromEntries(Object.entries(x).filter(([, v]) => v !== false && v !== null).map(([k, v]) => [k, plain(v)]));
+  };
+  const { result: _, ...rest } = card;
+  return hash(canonicalJson(plain(rest)));
+}
+
+/** What we need to remember about a card we send, to judge answers to it. */
+export function cardVersion(card: Json, n: number): CardVersion {
+  return {
+    n,
+    print: fingerprint(card),
+    offers: list(card.actions).filter(isObject).filter((a) => !LOCAL_KINDS.has(String(a.kind))).map((a) => ({
+      id: String(a.id),
+      label: String(a.label),
+      ...(typeof a.value === "string" ? { value: a.value } : {}),
+    })),
+    inputs: [...new Set([...inputNames(card.body), ...inputNames(card.expanded)])],
+    ...(typeof card.exp === "number" ? { exp: card.exp } : {}),
+  };
+}
+
+export type Verdict =
+  | { kind: "accept"; answer: Answer }
+  /** Not judgeable yet: the row or our record of the send is still being written. */
+  | { kind: "hold"; reason: string }
+  | { kind: "ignore"; reason: string };
+
+export type Answer = {
+  /** One answer counts per version of a card. */
+  claim: string;
+  version: number;
+  /** The card has been replaced since the version they tapped. */
+  superseded: boolean;
+  /** We couldn't tell which version they tapped; this is the likeliest. */
+  uncertain: boolean;
+  action: { id: string; label: string; value?: string };
+  values: Record<string, string>;
+  sender: string;
+  group: boolean;
+};
+
+export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
+  const ignore = (reason: string): Verdict => ({ kind: "ignore", reason });
+  const hold = (reason: string): Verdict => ({ kind: "hold", reason });
+  if (!row.card) return row.empty ? hold("no payload yet") : ignore("no readable card in it");
+  // Sends are recorded before imsg runs, so this is never just early.
+  if (!record) return ignore("no card with that id was sent");
+  if (!row.chatGuid) return hold("not in a chat yet");
+  if (record.status === "sending") return hold("the card's send isn't confirmed");
+
+  // Whose answer, to which card: from the row and our record only.
+  // A send that never confirmed left us no guid. The card coming back with
+  // exactly the content we sent, from the chat we sent it to, shows it arrived.
+  const unconfirmed = record.status === "unknown";
+  const ours = unconfirmed
+    ? row.answersGuid !== "" && (record.versions ?? []).some((v) => v.print === fingerprint(row.card!))
+    : record.guid !== "" && row.answersGuid === record.guid;
+  if (!ours) return ignore("answers a message we didn't send");
+  if (record.chatKey !== chatKey(row.chatGuid) && record.chatKey !== `rowid:${row.chatRowid}`) return ignore("wrong chat");
+  const group = !row.chatGuid.includes(";-;");
+  // The Mac's own messages count only in a chat with oneself, as OpenClaw's
+  // iMessage channel does for text: someone running the gateway on their own
+  // Apple ID answers there. Our cards and updates are in that chat too, but
+  // carry no answer.
+  if (row.fromMe) {
+    const self = group ? "" : normalizeHandle(row.chatGuid.split(";-;")[1]!);
+    if (!self || normalizeHandle(row.ownHandle ?? "") !== self) return ignore("sent by the Mac's own account");
+  }
+  // A DM has one other person, the one the card was sent to.
+  const sender = normalizeHandle((!row.fromMe && row.sender) || (group ? "" : row.chatGuid.split(";-;")[1]!));
+  if (!sender) return ignore("no sender");
+  if (group && !owners.some((o) => normalizeHandle(o) === sender)) return ignore("sent in a group by someone not in owners");
+
+  const result = isObject(row.card.result) ? row.card.result : null;
+  if (!result || typeof result.actionId !== "string") return ignore("no answer in it");
+
+  // Which version they were looking at; among identical ones, the newest. An
+  // unknown print is a version too old to be on record, or the app encoding
+  // the card some new way. Then the newest version offering the action is
+  // only a guess, unless there has only ever been one.
+  const versions = record.versions ?? [];
+  if (!versions.length) return ignore("the card was sent before this plugin read answers");
+  const latest = versions.at(-1);
+  const offering = (v: CardVersion) => v.offers.some((o) => o.id === result.actionId);
+  const print = fingerprint(row.card);
+  const known = versions.findLast((v) => v.print === print);
+  const version = known ?? versions.findLast(offering);
+  const uncertain = !known && latest?.n !== 0;
+  const offer = version?.offers.find((o) => o.id === result.actionId);
+  if (!latest || !version || !offer) return ignore("not an action the card offered");
+  if (version.exp !== undefined && row.sentAt > version.exp) return ignore("answered after the card expired");
+
+  const given = isObject(result.values) ? result.values : {};
+  const values: Record<string, string> = {};
+  for (const name of version.inputs) {
+    const v = Object.hasOwn(given, name) ? given[name] : undefined;
+    if (typeof v === "string") values[name] = v.length > MAX_TEXT ? `${v.slice(0, MAX_TEXT)}… (cut)` : v;
+  }
+  return {
+    kind: "accept",
+    answer: {
+      // A guess gets its own claim, so it can't use up a real version's answer.
+      claim: `${unconfirmed ? `id:${hash(record.cardId)}` : record.guid}#${uncertain ? `?${print}` : version.n}`,
+      version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
+    },
+  };
+}
+
+/** An accepted answer on its way to the agent; kept until it's delivered. */
+export type Delivery = {
+  tapGuid: string;
+  /** "accepted": the gateway has it, and its turn hasn't ended. */
+  status: "pending" | "accepted" | "delivered" | "failed";
+  /** Tries the gateway refused. */
+  attempts: number;
+  /** Times the gateway accepted it: turns the agent may have seen it in. */
+  turns: number;
+  /** Set before each try, cleared if it's refused: the agent may have seen it. */
+  tried?: boolean;
+  /** When to try next, in ms since 1970. */
+  dueAt?: number;
+  text: string;
+  agentId: string;
+  sessionKey: string;
+  deliveryContext?: DeliveryContext;
+};
+
+/**
+ * What the agent is told. It may arrive hours later or in a fresh session,
+ * so it stands alone. What the person typed stays inside a JSON string.
+ */
+export function answerText(record: SentCard, answer: Answer, sentAt: number): string {
+  const facts = {
+    cardId: record.cardId,
+    card: record.summary,
+    action: answer.action,
+    ...(Object.keys(answer.values).length ? { values: answer.values } : {}),
+    from: answer.sender,
+    ...(answer.group ? { in: "group chat" } : {}),
+    at: new Date(sentAt * 1000).toISOString(),
+  };
+  return [
+    `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
+    JSON.stringify(facts, null, 1),
+    "This counts as a text reply from that person, no more. `values` is what they entered.",
+    ...(answer.uncertain
+      ? ["It's not certain which version of the card they tapped, so the button may have said something else. Check with them before doing anything that matters."]
+      : answer.superseded
+      ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
+      : []),
+    record.session
+      ? `Act on it, then show the outcome by updating card "${record.cardId}" with clawcards_update (buttons removed, a badge with the result).`
+      : "Act on it, then reply in a message: this card can't be updated.",
+  ].join("\n");
+}
+
+export const REPEAT_NOTE = "This may be a repeat: an earlier delivery was cut short. If you already acted on it, don't again.";
