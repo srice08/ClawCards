@@ -4,9 +4,12 @@
 
 import { configSchema, parseConfig } from "./config.ts";
 import type { KeyedStore, PluginApi } from "./host.ts";
+import type { Delivery } from "./answers.ts";
+import { openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
-import { STORE, type SentCard } from "./store.ts";
+import { DELIVERIES, POSITION, STORE, type SentCard } from "./store.ts";
 import { createToolFactory, TOOL_NAMES } from "./tools.ts";
+import { createWatcher } from "./watcher.ts";
 
 export const PLUGIN_ID = "clawcards";
 
@@ -22,12 +25,13 @@ const plugin = {
     }
     // Opened on first use: register stays synchronous and cheap.
     let store: KeyedStore<SentCard> | undefined;
+    const cards = () => (store ??= api.runtime.state.openKeyedStoreV2<SentCard>(STORE));
     let imsg: Imsg | undefined;
     api.registerTool(
       createToolFactory({
         config: parsed.ok ? parsed.config : null,
         configProblems: parsed.ok ? [] : parsed.problems,
-        store: () => (store ??= api.runtime.state.openKeyedStoreV2<SentCard>(STORE)),
+        store: cards,
         imsg: () => {
           if (!parsed.ok) throw new Error("unreachable: tools check the config first");
           return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));
@@ -36,6 +40,31 @@ const plugin = {
       }),
       { names: [...TOOL_NAMES] },
     );
+
+    if (!parsed.ok) return;
+    const { config } = parsed;
+    let watcher: ReturnType<typeof createWatcher> | undefined;
+    api.registerService({
+      id: "clawcards-answers",
+      async start() {
+        await watcher?.stop();
+        watcher = createWatcher({
+          open: () => openChatDb(config.chatDbPath, config.balloonId),
+          cards: cards(),
+          deliveries: api.runtime.state.openKeyedStoreV2<Delivery>(DELIVERIES),
+          position: api.runtime.state.openKeyedStoreV2<{ rowid: number }>(POSITION),
+          events: api.runtime.system,
+          owners: config.owners,
+          logger: api.logger,
+          pollMs: config.pollMs,
+        });
+        watcher.start();
+      },
+      async stop() {
+        await watcher?.stop();
+        watcher = undefined;
+      },
+    });
   },
 };
 

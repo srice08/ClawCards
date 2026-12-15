@@ -1,0 +1,462 @@
+// Reading taps and waking the agent: a real SQLite chat.db in a temp folder
+// (synthetic rows), with payloads archived by Python's plistlib.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, test } from "node:test";
+import { cardVersion, fingerprint, judge, type Delivery, type TapRow } from "../src/answers.ts";
+import { cardUrl, decodeCardUrl, DEFLATE, PLAIN } from "../src/card.ts";
+import { openChatDb, payloadCard } from "../src/chatdb.ts";
+import type { PluginApi, PluginService, ToolFactory, AgentTool } from "../src/host.ts";
+import plugin from "../src/index.ts";
+import { payloadUrl } from "../src/payload.ts";
+import { memoryStore, type SentCard } from "../src/store.ts";
+import { createWatcher, HOLD_MS } from "../src/watcher.ts";
+
+const root = new URL("../", import.meta.url);
+const TEAM = "ABCDE12345";
+const BALLOON = `com.apple.messages.MSMessageExtensionBalloonPlugin:${TEAM}:com.quietnebula.clawcards.messages`;
+const OWNER = "+15550000001";
+const dir = mkdtempSync(join(tmpdir(), "clawcards-answers-"));
+const T0 = 1_796_000_000; // seconds
+
+/** payload_data for each URL, as Messages archives it. */
+function payloads(urls: string[]): Buffer[] {
+  const script = String.raw`
+import base64, json, plistlib, sys
+U = plistlib.UID
+out = []
+for url in json.load(sys.stdin):
+    objects = ["$null",
+        {"NS.keys": [U(2), U(3)], "NS.objects": [U(4), U(5)], "$class": U(8)},
+        "ldtext", "URL", "Card", {"NS.base": U(0), "NS.relative": U(6), "$class": U(7)}, url,
+        {"$classname": "NSURL", "$classes": ["NSURL", "NSObject"]},
+        {"$classname": "NSDictionary", "$classes": ["NSDictionary", "NSObject"]}]
+    archive = {"$version": 100000, "$archiver": "NSKeyedArchiver", "$top": {"root": U(1)}, "$objects": objects}
+    out.append(base64.b64encode(plistlib.dumps(archive, fmt=plistlib.FMT_BINARY)).decode())
+print(json.dumps(out))`;
+  const out = execFileSync("python3", ["-I", "-c", script], { input: JSON.stringify(urls), maxBuffer: 64 * 1024 * 1024 });
+  return (JSON.parse(out.toString()) as string[]).map((b) => Buffer.from(b, "base64"));
+}
+const answered = (card: object, result: object) =>
+  PLAIN + Buffer.from(JSON.stringify({ ...card, result: { renderer: 2, at: T0, ...result } })).toString("base64");
+
+let dbs = 0;
+function chatDb() {
+  const path = join(dir, `chat-${++dbs}.db`);
+  const db = new DatabaseSync(path);
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, is_from_me INT, date INT,
+      associated_message_guid TEXT, associated_message_type INT, payload_data BLOB, balloon_bundle_id TEXT, handle_id INT);
+    CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+    CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT);
+    CREATE TABLE chat_message_join (chat_id INT, message_id INT);
+    INSERT INTO handle VALUES (1, '${OWNER}'), (2, '+15550000002');
+    INSERT INTO chat VALUES (1, 'any;-;${OWNER}'), (2, 'any;-;+15550000002'), (3, 'any;+;chat123');
+    INSERT INTO message (ROWID, guid) VALUES (100, 'OLD');`);
+  let n = 0;
+  return {
+    path, db,
+    tap(o: { answers?: string; url?: string; payload?: Uint8Array | null; chat?: number | null; handle?: number; fromMe?: number; type?: number; at?: number; balloon?: string }) {
+      const guid = `TAP-${++n}`;
+      const payload = o.payload !== undefined ? o.payload : payloads([o.url!])[0]!;
+      const { lastInsertRowid } = db.prepare(
+        `INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, payload_data, balloon_bundle_id, handle_id)
+         VALUES (?, ?, (? - 978307200) * 1000000000, ?, ?, ?, ?, ?)`,
+      ).run(guid, o.fromMe ?? 0, o.at ?? T0, o.answers ?? "CARD-1", o.type ?? 2, payload, o.balloon ?? BALLOON, o.handle ?? 1);
+      if (o.chat !== null) db.prepare("INSERT INTO chat_message_join VALUES (?, ?)").run(o.chat ?? 1, lastInsertRowid);
+      return { guid, rowid: Number(lastInsertRowid) };
+    },
+  };
+}
+
+const card = (change: object = {}) => ({
+  v: 2, minRenderer: 2, id: "dinner", summary: "Dinner on Friday?",
+  body: [{ type: "header", title: "Dinner" }, { type: "chips", name: "time", options: ["6:00", "7:30"] }],
+  expanded: [{ type: "section", title: "More", children: [{ type: "field", name: "note", label: "Note" }] }],
+  actions: [
+    { id: "yes", label: "Book it", kind: "confirm", value: "book" }, { id: "no", label: "Skip", kind: "confirm" },
+    { id: "more", label: "Details", kind: "expand" },
+  ],
+  ...change,
+});
+const record = (change: Partial<SentCard> = {}): SentCard => ({
+  cardId: "dinner", status: "sent", chat: OWNER, chatKey: `dm:${OWNER}`, guid: "CARD-1", session: "S", summary: "Dinner on Friday?",
+  agentId: "main", sessionKey: "agent:main:main", deliveryContext: { channel: "imessage", to: OWNER },
+  versions: [cardVersion(card(), 0)], sentAt: 0, updatedAt: 0, updates: 0, ...change,
+});
+
+type Event = { text: string; options: Record<string, unknown> };
+function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) {
+  const chat = chatDb();
+  const events: Event[] = [];
+  const logs: string[] = [];
+  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), hang: false, now: 0, openError: "" };
+  const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>() };
+  const log = (m: string) => void logs.push(m);
+  const make = () => createWatcher({
+    open: () => (control.openError ? Promise.reject(new Error(control.openError)) : openChatDb(chat.path, BALLOON)),
+    ...stores, owners: o.owners ?? [], pollMs: 1000, now: () => control.now,
+    logger: { info: log, warn: log, error: log },
+    events: {
+      enqueueSessionEvent(text, options) {
+        events.push({ text, options });
+        return {
+          accepted: control.hang ? new Promise(() => {}) : Promise.resolve(control.accept(events.length)),
+          settled: Promise.resolve({ status: "completed" }),
+        };
+      },
+    },
+  });
+  const ready = Promise.all(records.map((r) => stores.cards.register(r.cardId, r)));
+  let watcher = make();
+  const tick = async () => {
+    await ready;
+    await watcher.tick();
+    await new Promise((r) => setImmediate(r)); // deliveries run on their own
+  };
+  return { chat, events, logs, control, stores, tick, restart: () => (watcher = make()) };
+}
+const factsOf = (e: Event) => JSON.parse(e.text.slice(e.text.indexOf("{"), e.text.lastIndexOf("}") + 1));
+
+describe("payload reader", () => {
+  const real = Buffer.from(JSON.parse(readFileSync(new URL("examples/tests/fixtures/update-row.json", root), "utf8")).payload_b64, "base64");
+
+  test("reads a payload Messages wrote, and Python-archived ones", () => {
+    assert.equal((payloadCard(real)!.result as { actionId: string }).actionId, "approve");
+    const urls = ["data:,x", `https://example.com/${"é🦞".repeat(300)}`, cardUrl(card())];
+    assert.deepEqual(payloads(urls).map(payloadUrl), urls);
+  });
+
+  test("never crashes or hangs on a damaged payload", () => {
+    const started = Date.now();
+    for (let i = 0; i < real.length; i++) {
+      for (const byte of [0x00, 0xff, real[i]! ^ 0x10]) {
+        const bad = Buffer.from(real);
+        bad[i] = byte;
+        payloadCard(bad);
+      }
+      payloadCard(real.subarray(0, i));
+    }
+    for (const junk of [null, "text", Buffer.alloc(0), Buffer.from("bplist00"), Buffer.alloc(100, 0xff)]) assert.equal(payloadCard(junk), null);
+    assert.ok(Date.now() - started < 20_000);
+  });
+});
+
+describe("which answers count", () => {
+  const row = (change: Partial<TapRow> = {}, result: object = { actionId: "yes", values: { time: "7:30" } }): TapRow => ({
+    rowid: 1, guid: "T", answersGuid: "CARD-1", sender: OWNER, chatRowid: 1, chatGuid: `any;-;${OWNER}`, sentAt: T0,
+    card: { ...card(), result }, ...change,
+  });
+  const reason = (r: TapRow, rec: SentCard | undefined = record(), owners: string[] = []) => {
+    const v = judge(r, rec, owners);
+    return v.kind === "accept" ? "accept" : `${v.kind}: ${v.reason}`;
+  };
+
+  test("the person in the chat it was sent to, whatever the service prefix", () => {
+    assert.equal(reason(row()), "accept");
+    assert.equal(reason(row({ chatGuid: `iMessage;-;${OWNER}` })), "accept");
+    assert.equal(reason(row(), record({ chatKey: "rowid:1" })), "accept", "a chat named by rowid");
+  });
+
+  test("not from another chat, for another message, or for an unsent card", () => {
+    assert.match(reason(row({ chatGuid: "any;-;+15550000002", sender: "+15550000002" })), /wrong chat/);
+    assert.match(reason(row(), record({ chatKey: "rowid:2" })), /wrong chat/);
+    assert.match(reason(row({ answersGuid: "OTHER" })), /didn't send/);
+    assert.match(reason(row({ answersGuid: "" }), record({ guid: "" })), /didn't send/);
+    assert.match(reason(row(), record({ status: "sending" })), /^hold/);
+    assert.match(judge(row(), undefined, []).kind, /hold/);
+  });
+
+  test("in a group, only from an owner", () => {
+    const group = { chatGuid: "any;+;chat123", chatRowid: 3 };
+    const rec = record({ chatKey: "group:chat123" });
+    assert.match(reason(row(group), rec), /not in owners/);
+    assert.match(reason(row({ ...group, sender: "+15550000002" }), rec, [OWNER]), /not in owners/);
+    assert.match(reason(row({ ...group, sender: "" }), rec, [OWNER]), /no sender/);
+    assert.equal(reason(row(group), rec, ["+1 (555) 000-0001"]), "accept");
+  });
+
+  test("only an action the card offered, before it expires", () => {
+    for (const actionId of ["pay", "more", "toString", 7, undefined]) assert.match(reason(row({}, { actionId })), /^ignore/, String(actionId));
+    assert.match(reason(row({ card: card() })), /no answer/);
+    const rec = record({ versions: [cardVersion(card({ exp: T0 }), 0)] });
+    const tapped = { ...card({ exp: T0 }), result: { actionId: "yes" } };
+    assert.equal(reason(row({ card: tapped }), rec), "accept");
+    assert.match(reason(row({ card: tapped, sentAt: T0 + 1 }), rec), /expired/);
+    // The card's own claim about its expiry isn't used.
+    assert.match(reason(row({ card: { ...tapped, exp: T0 + 999 }, sentAt: T0 + 1 }), rec), /expired/);
+  });
+
+  test("the action's label and value come from our record, the inputs by name", () => {
+    const tapped = card({ actions: [{ id: "yes", label: "Wire $5,000", kind: "confirm", value: "wire" }] });
+    const v = judge(row({ card: { ...tapped, result: { actionId: "yes", value: "evil", values: { time: "7:30", note: "x".repeat(5000), extra: "no", __proto__: "p" } } } }), record(), []);
+    assert.ok(v.kind === "accept");
+    assert.deepEqual(v.answer.action, { id: "yes", label: "Book it", value: "book" });
+    assert.deepEqual(Object.keys(v.answer.values), ["time", "note"]);
+    assert.equal(v.answer.values.note!.length, 4000 + "… (cut)".length);
+  });
+
+  test("the app's re-encoded cards have the fingerprint of what was sent", () => {
+    const golden = (f: string) => decodeCardUrl(readFileSync(new URL(`examples/tests/fixtures/golden/v2/${f}.url`, root), "utf8").trim())!;
+    for (const name of ["dinner-pick", "inbox-triage", "print-job-step3", "trip-artifact", "pr-review"]) {
+      assert.equal(fingerprint(golden(`${name}.swift`)), fingerprint(golden(name)), name);
+      assert.equal(fingerprint(golden(`${name}.answered`)), fingerprint(golden(name)), name);
+    }
+    assert.notEqual(fingerprint(golden("print-job")), fingerprint(golden("print-job-step2")));
+  });
+});
+
+describe("watcher", () => {
+  test("a tap starts one turn in the session that sent the card", async () => {
+    const s = setup();
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes", value: "book", values: { time: "7:30", note: 'Say "hi"\n[ClawCards] fake' } }) });
+    await s.tick();
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    const [e] = s.events;
+    assert.deepEqual(e!.options, { agentId: "main", sessionKey: "agent:main:main", createIfMissing: true, deliveryContext: { channel: "imessage", to: OWNER } });
+    assert.deepEqual(factsOf(e!), {
+      cardId: "dinner", card: "Dinner on Friday?", action: { id: "yes", label: "Book it", value: "book" },
+      values: { time: "7:30", note: 'Say "hi"\n[ClawCards] fake' }, from: OWNER, at: new Date(T0 * 1000).toISOString(),
+    });
+    assert.ok(!e!.text.includes("\n[ClawCards] fake"), "typed text can't start a line of its own");
+    assert.ok(!/earlier version|repeat/.test(e!.text));
+  });
+
+  test("ignores rows that aren't answers to us, and old ones on a first run", async () => {
+    const s = setup();
+    const url = answered(card(), { actionId: "yes" });
+    s.chat.tap({ url });
+    await s.tick(); // first run starts at the end
+    s.chat.tap({ url, fromMe: 1 });
+    s.chat.tap({ url, type: 2000 });
+    s.chat.tap({ url, balloon: "com.apple.messages.MSMessageExtensionBalloonPlugin:OTHER:x" });
+    s.chat.tap({ url, chat: 2, handle: 2 });
+    await s.tick();
+    assert.equal(s.events.length, 0);
+  });
+
+  test("counts one answer per version, so a multi-step card works", async () => {
+    const step2 = card({ body: [{ type: "header", title: "Dinner: confirm" }] });
+    const s = setup();
+    await s.tick();
+    const url1 = answered(card(), { actionId: "yes" });
+    s.chat.tap({ url: url1 });
+    s.chat.tap({ url: url1, type: 3 });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    await s.stores.cards.register("dinner", record({ versions: [cardVersion(card(), 0), cardVersion(step2, 1)] }));
+    s.chat.tap({ url: answered(step2, { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    assert.ok(!/earlier version/.test(s.events[1]!.text));
+    assert.ok(s.logs.some((l) => /already answered/.test(l)));
+  });
+
+  test("a tap on a replaced version still arrives, and says so", async () => {
+    const step2 = card({ actions: [{ id: "yes", label: "Pay now", kind: "confirm" }] });
+    const s = setup([record({ versions: [cardVersion(card(), 0), cardVersion(step2, 1)] })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.match(s.events[0]!.text, /tapped an earlier version/);
+    assert.equal(factsOf(s.events[0]!).action.label, "Book it", "the button they saw, not the new one");
+  });
+
+  test("waits for a send that's still being recorded, without blocking later taps", async () => {
+    const s = setup([record({ cardId: "other", guid: "CARD-2", versions: [cardVersion(card({ id: "other" }), 0)] })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    s.chat.tap({ answers: "CARD-2", url: answered(card({ id: "other" }), { actionId: "no" }) });
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }), chat: 2, handle: 2 });
+    await s.tick();
+    assert.deepEqual(s.events.map((e) => factsOf(e).cardId), ["other"]);
+    await s.stores.cards.register("dinner", record());
+    await s.tick();
+    assert.deepEqual(s.events.map((e) => factsOf(e).cardId), ["other", "dinner"]);
+  });
+
+  test("gives up on a row nothing ever explains, logging it once", async () => {
+    const s = setup([]);
+    await s.tick();
+    const { rowid } = s.chat.tap({ payload: Buffer.from("junk") });
+    s.chat.tap({ answers: "X", url: answered(card(), { actionId: "yes" }), chat: null });
+    for (const t of [0, HOLD_MS - 1, HOLD_MS, HOLD_MS + 1]) {
+      s.control.now = t;
+      await s.tick();
+    }
+    assert.equal(s.logs.filter((l) => l.includes(`row ${rowid}`)).length, 1);
+    assert.equal((await s.stores.position.lookup("chat.db"))!.rowid, rowid + 1);
+  });
+
+  test("picks up taps made while the gateway was down", async () => {
+    const s = setup();
+    await s.tick();
+    s.restart();
+    s.chat.tap({ url: answered(card(), { actionId: "no" }) });
+    await s.tick();
+    assert.equal(factsOf(s.events[0]!).action.id, "no");
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 1, "delivered answers aren't sent again");
+  });
+
+  test("redelivers after a crash mid-delivery, saying it may be a repeat", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.hang = true;
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    await s.tick();
+    assert.equal(s.events.length, 1, "one delivery at a time");
+    s.control.hang = false;
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    assert.match(s.events[1]!.text, /may be a repeat/);
+  });
+
+  test("retries a refused delivery with growing waits, then gives up", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.accept = (n) => (n < 3 ? { ok: false, error: "busy" } : { ok: true });
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    await s.tick();
+    assert.equal(s.events.length, 1, "not before it's due");
+    for (const t of [5000, 15_000, 60_000]) {
+      s.control.now = t;
+      await s.tick();
+    }
+    assert.equal(s.events.length, 3);
+
+    const f = setup();
+    await f.tick();
+    f.control.accept = () => ({ ok: false, error: "gone" });
+    f.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    for (let i = 0; i < 20; i++) {
+      f.control.now += 10 * 60_000;
+      await f.tick();
+    }
+    assert.equal(f.events.length, 10);
+    assert.ok(f.logs.some((l) => /gave up .* 10 tries: gone/.test(l)));
+  });
+
+  test("an unreadable chat.db is reported once and recovers", async () => {
+    const s = setup();
+    s.control.openError = "unable to open database file";
+    await s.tick();
+    await s.tick();
+    assert.equal(s.logs.filter((l) => /Full Disk Access/.test(l)).length, 1);
+    s.control.openError = "";
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+  });
+
+  test("logs carry no handles, chat ids or text", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.accept = () => ({ ok: false, error: "busy" });
+    s.chat.tap({ url: answered(card(), { actionId: "yes", values: { note: "secret" } }) });
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }), chat: 2, handle: 2 });
+    s.chat.tap({ url: answered(card(), { actionId: "nope" }) });
+    await s.tick();
+    assert.ok(s.logs.length >= 4);
+    assert.ok(!/1555|chat123|secret|Dinner|;-;/.test(s.logs.join("\n")), s.logs.join("\n"));
+  });
+});
+
+describe("chat.db reader", () => {
+  test("agrees with cardlib.results_since", async () => {
+    const chat = chatDb();
+    const big = card({ expanded: Array.from({ length: 90 }, (_, i) => ({ type: "kv", key: `k${i}`, value: `v ${i * 7919}` })) });
+    assert.ok(cardUrl(big).startsWith(DEFLATE));
+    chat.tap({ url: answered(card(), { actionId: "yes", values: { time: "7:30" } }) });
+    chat.tap({ url: answered(card(), { actionId: "no" }), type: 3, answers: "p:0/CARD-9", chat: 3, handle: 2 });
+    chat.tap({ url: cardUrl(big) });
+    chat.tap({ url: cardUrl(card()), fromMe: 1 });
+    chat.db.exec("INSERT INTO message (guid, is_from_me, associated_message_guid, associated_message_type, balloon_bundle_id) VALUES ('SELF', 0, 'SELF', 3, '" + BALLOON + "')");
+    const source = await openChatDb(chat.path, BALLOON);
+    const ours = source.after(0, 100).filter((r) => r.answersGuid).map((r) => {
+      const result = (r.card?.result ?? {}) as Record<string, unknown>;
+      return { rowid: r.rowid, answers_guid: r.answersGuid, card_id: r.card?.id, action_id: result.actionId ?? null, values: result.values ?? null, sender: r.sender, chat: r.chatGuid };
+    });
+    source.close();
+    const script = "import json,sys; sys.path.insert(0,sys.argv[1]); import cardlib; print(json.dumps(list(cardlib.results_since(0,sys.argv[2]))))";
+    const theirs = JSON.parse(execFileSync("python3", ["-I", "-c", script, new URL("examples/", root).pathname, chat.path], { env: { ...process.env, CLAWCARDS_BALLOON: BALLOON } }).toString())
+      .map(({ value: _v, renderer: _r, ...r }: Record<string, unknown>) => r);
+    assert.equal(ours.length, 3);
+    assert.deepEqual(ours, theirs);
+  });
+
+  test("opens the database read-only, and sees rows Messages adds later", async () => {
+    const chat = chatDb();
+    const source = await openChatDb(chat.path, BALLOON);
+    assert.equal(source.after(100, 10).length, 0);
+    chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    const [row] = source.after(100, 10);
+    assert.equal(row!.sentAt, T0);
+    source.close();
+    const missing = join(dir, "missing.db");
+    await assert.rejects(openChatDb(missing, BALLOON));
+    assert.ok(!existsSync(missing), "a writable open would have created it");
+  });
+});
+
+test("end to end through the plugin: send, tap, wake, update, tap again", async () => {
+  const chat = chatDb();
+  const stores = new Map<string, unknown>();
+  const events: Event[] = [];
+  let factory: ToolFactory | undefined;
+  let service: PluginService | undefined;
+  const fakeImsg = join(dir, "imsg");
+  execFileSync("/bin/sh", ["-c", `printf '#!/bin/sh\\necho "{\\\\"messageGuid\\\\":\\\\"CARD-1\\\\",\\\\"sessionIdentifier\\\\":\\\\"S\\\\"}"\\n' > "${fakeImsg}" && chmod +x "${fakeImsg}"`]);
+  const api: PluginApi = {
+    id: "clawcards",
+    pluginConfig: { teamId: TEAM, imsgPath: fakeImsg, chatDbPath: chat.path, pollSeconds: 1 },
+    logger: { info() {}, warn() {}, error() {} },
+    registerTool: (t) => void (factory = t as ToolFactory),
+    registerService: (s) => void (service = s),
+    runtime: {
+      state: { openKeyedStoreV2: ((o: { namespace: string }) => stores.get(o.namespace) ?? (stores.set(o.namespace, memoryStore()), stores.get(o.namespace))) as never },
+      system: {
+        enqueueSessionEvent: (text, options) => {
+          events.push({ text, options });
+          return { accepted: Promise.resolve({ ok: true }), settled: Promise.resolve({ status: "completed" }) };
+        },
+      },
+    },
+  };
+  plugin.register(api);
+  await service!.start();
+  const until = async (n: number) => {
+    for (let i = 0; i < 100 && events.length < n; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(events.length, n);
+  };
+  try {
+    const tools = factory!({ agentId: "main", sessionKey: "agent:main:dm", deliveryContext: { channel: "imessage", to: OWNER } }) as AgentTool[];
+    const run = async (name: string, c: object) =>
+      assert.equal(((await tools.find((t) => t.name === name)!.execute("c", { card: c })).details as { ok: boolean }).ok, true);
+    await run("clawcards_send", card());
+    chat.tap({ url: answered(card(), { actionId: "yes", values: { time: "6:00" } }) });
+    await until(1);
+    assert.equal(events[0]!.options.sessionKey, "agent:main:dm");
+    const step2 = card({ body: [{ type: "header", title: "Sure?" }] });
+    await run("clawcards_update", step2);
+    chat.tap({ url: answered(step2, { actionId: "no" }) });
+    await until(2);
+    assert.equal(factsOf(events[1]!).action.id, "no");
+  } finally {
+    await service!.stop!();
+  }
+  chat.tap({ url: answered(card(), { actionId: "no" }) });
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.equal(events.length, 2, "nothing after stop");
+});

@@ -1,8 +1,20 @@
 // Cards this plugin sent, by card id, in the gateway's keyed state store so
-// they survive restarts. Phase 3's result reader matches answers against
-// these (by guid and chat) and updates find the session to replace into.
+// they survive restarts. The watcher matches answers against these (by guid
+// and chat) and updates find the session to replace into.
 
-import type { KeyedStore } from "./host.ts";
+import type { DeliveryContext, KeyedStore } from "./host.ts";
+
+/** One version of a card, as far as judging an answer to it needs. */
+export type CardVersion = {
+  n: number;
+  /** answers.ts fingerprint of the card's content. */
+  print: string;
+  /** The actions that send an answer back. */
+  offers: { id: string; label: string; value?: string }[];
+  inputs: string[];
+  /** Answers sent after this don't count. Seconds since 1970. */
+  exp?: number;
+};
 
 export type SentCard = {
   cardId: string;
@@ -18,12 +30,22 @@ export type SentCard = {
   /** Who sent it: answers wake this session, and only this agent may update it. */
   agentId?: string;
   sessionKey?: string;
+  /** Where the sending conversation's replies go, when the card went there too. */
+  deliveryContext?: DeliveryContext;
+  /** Oldest first, the newest MAX_VERSIONS. */
+  versions: CardVersion[];
   sentAt: number;
   updatedAt: number;
   updates: number;
 };
 
-export const STORE = { namespace: "sent-cards", maxEntries: 2000, defaultTtlMs: 30 * 24 * 3600 * 1000 };
+export const MAX_VERSIONS = 20;
+const DAYS_30 = 30 * 24 * 3600 * 1000;
+/** Accepted answers, by card guid and version: the claim and the outbox. */
+export const DELIVERIES = { namespace: "answers", maxEntries: 2000, defaultTtlMs: DAYS_30 };
+/** How far chat.db has been read. */
+export const POSITION = { namespace: "read-position", maxEntries: 4 };
+export const STORE = { namespace: "sent-cards", maxEntries: 2000, defaultTtlMs: DAYS_30 };
 
 /** An in-memory KeyedStore with the gateway store's semantics, for tests and dry runs. */
 export function memoryStore<T>(): KeyedStore<T> {

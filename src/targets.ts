@@ -22,7 +22,7 @@ export function normalizeHandle(handle: string): string {
 }
 
 /** Key for a chat guid or identifier: DMs by handle, whatever the service prefix. */
-function chatKey(id: string): string {
+export function chatKey(id: string): string {
   // Guids look like "iMessage;-;+15551234567" (DM) or "any;+;chat123" (group).
   const dm = id.split(";-;");
   if (dm.length === 2 && dm[1]) return `dm:${normalizeHandle(dm[1])}`;

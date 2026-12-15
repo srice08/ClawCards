@@ -57,13 +57,34 @@ export type KeyedStore<T> = {
   entries(): Promise<{ key: string; value: T }[]>;
 };
 
+/** src/plugins/runtime/runtime-session-events.ts and session-event-contract.ts (what we pass and read) */
+export type SessionEvents = {
+  /** Starts a turn in the session. `accepted` is admission; `settled`, the turn's end. */
+  enqueueSessionEvent: (
+    text: string,
+    options: { agentId: string; sessionKey: string; deliveryContext?: DeliveryContext; createIfMissing?: true },
+  ) => {
+    accepted: Promise<{ ok: true } | { ok: false; error: string }>;
+    settled: Promise<{ status: "completed" | "failed" | "cancelled" }>;
+  };
+};
+
+/** src/plugins/plugin-registration.types.ts (OpenClawPluginService) */
+export type PluginService = {
+  id: string;
+  start: () => void | Promise<void>;
+  stop?: () => void | Promise<void>;
+};
+
 /** src/plugins/types.ts (OpenClawPluginApi, the members we use) */
 export type PluginApi = {
   id: string;
   pluginConfig?: Record<string, unknown>;
   logger: PluginLogger;
   registerTool: (tool: AgentTool | ToolFactory, opts?: { name?: string; names?: string[] }) => void;
+  registerService: (service: PluginService) => void;
   runtime: {
+    system: SessionEvents;
     state: {
       openKeyedStoreV2: <T>(options: { namespace: string; maxEntries: number; defaultTtlMs?: number }) => KeyedStore<T>;
     };

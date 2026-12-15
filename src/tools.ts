@@ -3,11 +3,12 @@
 // come back as { ok: false } with a message saying what to fix, so the model
 // can correct itself; only bugs throw.
 
+import { cardVersion } from "./answers.ts";
 import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./card.ts";
 import type { Config } from "./config.ts";
 import type { AgentTool, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
-import type { SentCard } from "./store.ts";
+import { MAX_VERSIONS, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update"] as const;
@@ -114,7 +115,8 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         "Send a new ClawCards card into an iMessage chat, where the recipient's iPhone draws it with buttons. " +
         "Goes to the iMessage conversation you're in unless `chat` names another allowed chat. " +
         "Each card needs a new `id`; to change a sent card, use clawcards_update with the same id. " +
-        "Don't also send a text: the card's summary is its text fallback.",
+        "Don't also send a text: the card's summary is its text fallback. " +
+        "Don't wait for the answer: a tap starts a new turn here with what they chose.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -157,7 +159,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const t = now();
           const record = (status: SentCard["status"], guid = "", session = ""): SentCard => ({
             cardId: card.id, status, chat: target.raw, chatKey: target.key, guid, session,
-            summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey, sentAt: t, updatedAt: t, updates: 0,
+            summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey,
+            ...(target.key === here?.key ? { deliveryContext: ctx.deliveryContext } : {}),
+            versions: [cardVersion(card, 0)], sentAt: t, updatedAt: t, updates: 0,
           });
           // The reservation outlives the send by a margin and then expires, so
           // a gateway restart mid-send can't pin the id for 30 days.
@@ -232,16 +236,23 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const target = parseChatTarget(prior.chat);
           if (!target) return fail(`Card "${card.id}" has an unreadable chat on record.`);
 
+          // Recorded before sending: the new version can be tapped before
+          // imsg returns, and after an unconfirmed send it may still arrive.
+          const versions = prior.versions ?? [];
+          const version = cardVersion(card, (versions.at(-1)?.n ?? -1) + 1);
+          const next: SentCard = { ...prior, versions: [...versions, version].slice(-MAX_VERSIONS) };
+          await store.register(card.id, next);
           try {
             await deps.imsg().sendBalloon(
               { target, balloonId: config.balloonId, url: packed.url, summary: card.summary, session: prior.session, replaceGuid: prior.guid },
               signal,
             );
           } catch (e) {
+            if (!(e instanceof ImsgError && e.uncertain)) await store.register(card.id, prior);
             if (e instanceof ImsgError) return fail(e.message);
             throw e;
           }
-          await store.register(card.id, { ...prior, updatedAt: now(), updates: prior.updates + 1 });
+          await store.register(card.id, { ...next, updatedAt: now(), updates: prior.updates + 1 });
           const note =
             card.summary === prior.summary
               ? ""
