@@ -1,0 +1,39 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "arrival",
+ "summary": "Flight: TP 236 to Lisbon",
+ "body": [
+  {
+   "type": "header",
+   "icon": "airplane",
+   "title": "TP 236 to Lisbon",
+   "subtitle": "2 travelers · seats 14A, 14B",
+   "badge": {
+    "label": "In flight",
+    "tone": "accent"
+   }
+  },
+  {
+   "type": "progress",
+   "value": 0.72,
+   "label": "Lands 9:40a · 2h 10m left"
+  },
+  {
+   "type": "kv",
+   "key": "Hotel",
+   "value": "Casa Lumiar · check-in 3p"
+  }
+ ],
+ "actions": [
+  {
+   "id": "track",
+   "label": "Track flight",
+   "kind": "local",
+   "url": "https://example.com/flights/TP236",
+   "icon": "location.fill"
+  }
+ ],
+ "tint": "#0A84FF",
+ "footer": "Lobster · Travel"
+}

@@ -7,3 +7,7 @@ coverage/
 .env.*
 !.env.example
 *.local
+__pycache__/
+*.pyc
+examples/.state.json
+examples/.*.url

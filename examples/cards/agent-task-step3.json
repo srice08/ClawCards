@@ -1,0 +1,134 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "agent-task",
+ "summary": "Task: Compare standing desks",
+ "body": [
+  {
+   "type": "header",
+   "icon": "magnifyingglass",
+   "title": "Standing desks",
+   "badge": {
+    "label": "Done",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Riser Pro 48",
+   "trailing": "$549",
+   "action": "pick_riser"
+  },
+  {
+   "type": "row",
+   "title": "Oakline Duo",
+   "trailing": "$499",
+   "action": "pick_oakline"
+  },
+  {
+   "type": "row",
+   "title": "Basis Lift",
+   "trailing": "$329",
+   "action": "pick_basis"
+  }
+ ],
+ "actions": [
+  {
+   "id": "pick_riser",
+   "label": "Riser Pro 48",
+   "kind": "choice",
+   "value": "riser"
+  },
+  {
+   "id": "pick_oakline",
+   "label": "Oakline Duo",
+   "kind": "choice",
+   "value": "oakline"
+  },
+  {
+   "id": "pick_basis",
+   "label": "Basis Lift",
+   "kind": "choice",
+   "value": "basis"
+  },
+  {
+   "id": "report",
+   "label": "Report",
+   "kind": "expand"
+  }
+ ],
+ "tint": "#8E5CF7",
+ "footer": "Lobster · Tasks",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "magnifyingglass",
+   "title": "Compare standing desks",
+   "subtitle": "3 picks under $600",
+   "badge": {
+    "label": "Done",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "table",
+   "columns": [
+    "Desk",
+    "Price",
+    "Range",
+    "Warranty"
+   ],
+   "rows": [
+    [
+     "Riser Pro 48 (best overall)",
+     "$549",
+     "25–51 in",
+     "10 yr"
+    ],
+    [
+     "Oakline Duo",
+     "$499",
+     "24–50 in",
+     "7 yr"
+    ],
+    [
+     "Basis Lift",
+     "$329",
+     "28–47 in",
+     "5 yr"
+    ]
+   ]
+  },
+  {
+   "type": "callout",
+   "text": "Riser Pro is $50 off through Sunday at two stores.",
+   "tone": "accent",
+   "icon": "tag.fill"
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "title": "Search",
+     "subtitle": "12 desks under $600",
+     "state": "done"
+    },
+    {
+     "title": "Read reviews",
+     "subtitle": "5 sources",
+     "state": "done"
+    },
+    {
+     "title": "Compare prices",
+     "subtitle": "3 stores",
+     "state": "done"
+    },
+    {
+     "title": "Shortlist",
+     "subtitle": "Top 3",
+     "state": "done"
+    }
+   ]
+  }
+ ]
+}

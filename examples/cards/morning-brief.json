@@ -1,0 +1,141 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "morning-brief",
+ "summary": "Morning brief: 3 events, rain at 3p, 1 package today, print finished",
+ "body": [
+  {
+   "type": "header",
+   "icon": "sun.max.fill",
+   "title": "Good morning",
+   "subtitle": "Wednesday, Dec 2"
+  },
+  {
+   "type": "stats",
+   "items": [
+    {
+     "value": "48°",
+     "label": "Rain 3p",
+     "icon": "cloud.rain.fill"
+    },
+    {
+     "value": "3",
+     "label": "Events",
+     "icon": "calendar"
+    },
+    {
+     "value": "1",
+     "label": "Package",
+     "icon": "shippingbox.fill"
+    }
+   ]
+  },
+  {
+   "type": "callout",
+   "text": "Leave by 8:20 for the 9:00 dentist; traffic is heavy.",
+   "tone": "accent",
+   "icon": "car.fill"
+  }
+ ],
+ "actions": [
+  {
+   "id": "open",
+   "label": "Full brief",
+   "kind": "expand"
+  }
+ ],
+ "tint": "#F4B400",
+ "footer": "Lobster · Brief",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "sun.max.fill",
+   "title": "Wednesday, Dec 2",
+   "subtitle": "Seattle · 48° and showers later"
+  },
+  {
+   "type": "chart",
+   "kind": "line",
+   "title": "Temperature (°F)",
+   "points": [
+    {
+     "label": "6a",
+     "value": 41
+    },
+    {
+     "label": "9a",
+     "value": 44
+    },
+    {
+     "label": "12p",
+     "value": 48
+    },
+    {
+     "label": "3p",
+     "value": 47
+    },
+    {
+     "label": "6p",
+     "value": 44
+    },
+    {
+     "label": "9p",
+     "value": 42
+    }
+   ],
+   "highlight": "12p"
+  },
+  {
+   "type": "section",
+   "title": "Today",
+   "children": [
+    {
+     "type": "timeline",
+     "items": [
+      {
+       "time": "9:00a",
+       "title": "Dentist",
+       "subtitle": "Leave by 8:20",
+       "icon": "cross.case.fill",
+       "state": "current"
+      },
+      {
+       "time": "12:30p",
+       "title": "Lunch with Alex",
+       "subtitle": "Café Presse",
+       "icon": "fork.knife",
+       "state": "upcoming"
+      },
+      {
+       "time": "5:00p",
+       "title": "Soccer pickup",
+       "icon": "figure.soccer",
+       "state": "upcoming"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Overnight",
+   "children": [
+    {
+     "type": "kv",
+     "key": "Desk organizer print",
+     "value": "Done ✓"
+    },
+    {
+     "type": "kv",
+     "key": "Desk mat package",
+     "value": "Arrives today"
+    },
+    {
+     "type": "kv",
+     "key": "Inbox",
+     "value": "4 need you"
+    }
+   ]
+  }
+ ]
+}

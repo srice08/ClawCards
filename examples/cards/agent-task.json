@@ -1,0 +1,82 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "agent-task",
+ "summary": "Task: Compare standing desks",
+ "body": [
+  {
+   "type": "header",
+   "icon": "magnifyingglass",
+   "title": "Compare standing desks",
+   "subtitle": "Under $600 · for the office",
+   "badge": {
+    "label": "Working",
+    "tone": "accent"
+   }
+  },
+  {
+   "type": "ring",
+   "value": 0.35,
+   "label": "Reading reviews",
+   "sublabel": "2 of 5 sources · ~6 min"
+  }
+ ],
+ "actions": [
+  {
+   "id": "details",
+   "label": "Steps",
+   "kind": "expand"
+  },
+  {
+   "id": "stop",
+   "label": "Stop",
+   "kind": "confirm",
+   "destructive": true
+  }
+ ],
+ "tint": "#8E5CF7",
+ "footer": "Lobster · Tasks",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "magnifyingglass",
+   "title": "Compare standing desks",
+   "subtitle": "Under $600 · for the office",
+   "badge": {
+    "label": "Working",
+    "tone": "accent"
+   }
+  },
+  {
+   "type": "ring",
+   "value": 0.35,
+   "label": "Reading reviews",
+   "sublabel": "2 of 5 sources · ~6 min"
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "title": "Search",
+     "subtitle": "12 desks under $600",
+     "state": "done"
+    },
+    {
+     "title": "Read reviews",
+     "subtitle": "5 sources",
+     "state": "current"
+    },
+    {
+     "title": "Compare prices",
+     "subtitle": "3 stores",
+     "state": "upcoming"
+    },
+    {
+     "title": "Shortlist",
+     "subtitle": "Top 3",
+     "state": "upcoming"
+    }
+   ]
+  }
+ ]
+}

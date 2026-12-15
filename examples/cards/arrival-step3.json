@@ -1,0 +1,54 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "arrival",
+ "summary": "Flight: TP 236 to Lisbon",
+ "body": [
+  {
+   "type": "header",
+   "icon": "bed.double.fill",
+   "title": "Casa Lumiar Hotel",
+   "subtitle": "Room ready at 11:00a",
+   "badge": {
+    "label": "Early",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "time": "~25 min",
+     "title": "Ride to hotel",
+     "state": "current"
+    },
+    {
+     "time": "11:00a",
+     "title": "Room ready",
+     "state": "upcoming"
+    }
+   ]
+  },
+  {
+   "type": "button",
+   "action": "ride"
+  }
+ ],
+ "actions": [
+  {
+   "id": "ride",
+   "label": "Ride to hotel",
+   "kind": "local",
+   "url": "https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff%5Blatitude%5D=38.7139&dropoff%5Blongitude%5D=-9.1394&dropoff%5Bnickname%5D=Casa%20Lumiar%20Hotel",
+   "icon": "car.fill"
+  },
+  {
+   "id": "directions",
+   "label": "Directions",
+   "kind": "local",
+   "url": "maps:?daddr=38.7139,-9.1394"
+  }
+ ],
+ "tint": "#0A84FF",
+ "footer": "Lobster · Travel"
+}

@@ -1,0 +1,50 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "restock",
+ "summary": "Restock: kitchen staples",
+ "body": [
+  {
+   "type": "header",
+   "icon": "cart.fill",
+   "title": "Running low",
+   "subtitle": "Usual order · $38.40"
+  },
+  {
+   "type": "checklist",
+   "name": "items",
+   "items": [
+    {
+     "id": "coffee",
+     "label": "Coffee beans · 2 lb",
+     "checked": true
+    },
+    {
+     "id": "oat_milk",
+     "label": "Oat milk · 6-pack",
+     "checked": true
+    },
+    {
+     "id": "filters",
+     "label": "Coffee filters",
+     "checked": true
+    }
+   ]
+  }
+ ],
+ "actions": [
+  {
+   "id": "add",
+   "label": "Add to cart",
+   "kind": "submit",
+   "icon": "cart.badge.plus"
+  },
+  {
+   "id": "later",
+   "label": "Not now",
+   "kind": "confirm"
+  }
+ ],
+ "tint": "#34C759",
+ "footer": "Lobster · Home"
+}

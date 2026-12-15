@@ -1,0 +1,191 @@
+"""Tests for scripts/check-guide.py and validate_card.py.
+
+Run: python3 -m unittest discover -s examples/tests
+
+Each check is shown to fail on a guide broken on purpose, so a passing run
+means the guide (docs/cards.md) matches the schema and code.
+"""
+import importlib.util
+import io
+import json
+import os
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("check_guide", ROOT / "scripts/check-guide.py")
+check_guide = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check_guide)
+sys.path.insert(0, str(ROOT / "examples"))
+import cardlib  # noqa: E402
+import validate_card  # noqa: E402
+
+GUIDE = (ROOT / "docs/cards.md").read_text(encoding="utf-8")
+
+
+class CheckGuideTests(unittest.TestCase):
+    def broken(self, old, new, *fragments):
+        """Replace `old` (which must occur) and expect errors containing each fragment."""
+        self.assertIn(old, GUIDE, "test is stale: the guide no longer has this text")
+        errors = check_guide.lint(ROOT, GUIDE.replace(old, new, 1))
+        for fragment in fragments:
+            self.assertTrue(any(fragment in e for e in errors), f"{fragment!r} not in {errors}")
+
+    def test_repo_guide_passes(self):
+        self.assertEqual(check_guide.lint(ROOT), [])
+
+    def test_guide_documents_every_node_type(self):
+        schema = cardlib.load_schema(2)
+        for t in schema["$defs"]["node"]["properties"]["type"]["enum"]:
+            self.assertIn(f"#### `{t}`", GUIDE)
+
+    def test_missing_field_fails(self):
+        self.broken("| `subtitle` | string | | |\n", "", "`row`': field `subtitle` is in the schema")
+
+    def test_invented_field_fails(self):
+        self.broken("| `trailing` | string | | Short text on the right. |",
+                    "| `trailing` | string | | Short text on the right. |\n| `detail` | string | | |",
+                    "field `detail` is documented but not in the schema")
+
+    def test_nested_field_missing_fails(self):
+        self.broken("| `badge.tone` | `tone` | | |\n", "", "`header`': field `badge.tone`")
+
+    def test_wrong_type_fails(self):
+        self.broken("| `value` | number 0–1 | yes | A fraction: `0.6`, not `60`. |\n| `label` | string | yes |",
+                    "| `value` | number 0–100 | yes | A fraction: `0.6`, not `60`. |\n| `label` | string | yes |",
+                    "`value` has type number 0–100; the schema says number 0–1")
+
+    def test_wrong_required_fails(self):
+        self.broken("| `summary` | string | yes |", "| `summary` | string | |", "`summary` required should be yes")
+
+    def test_missing_node_section_fails(self):
+        self.broken("#### `swatches`", "#### Swatches", "node `swatches` has no section")
+
+    def test_unknown_node_section_fails(self):
+        self.broken("### Values", "#### `carousel`\n\n### Values", "section `carousel` is not a node type")
+
+    def test_enum_drift_fails(self):
+        self.broken("`neutral`, `good`, `warn`, `bad`, `accent`", "`neutral`, `good`, `warn`, `bad`",
+                    "`tone` lists")
+
+    def test_limit_drift_fails(self):
+        self.broken("| Packed URL | 7 KB |", "| Packed URL | 8 KB |", "'Packed URL' says 8 KB; the code says 7 KB")
+        self.broken("| Bubble height | 300 pt |", "| Bubble height | 320 pt |", "the code says 300 pt")
+        self.broken("| Actions in the thread | 3 |", "| Actions in the thread | 4 |", "the code says 3")
+
+    def test_invalid_card_block_fails(self):
+        self.broken('"kind": "confirm"}\n ]\n}', '"kind": "snooze"}\n ]\n}', "JSON block 1 (dentist-0412)")
+
+    def test_card_block_rule_fails(self):
+        self.broken('{"id": "open", "label": "Review", "kind": "expand"}',
+                    '{"id": "place", "label": "Review", "kind": "expand"}', "duplicate action id 'place'")
+
+    def test_invalid_node_block_fails(self):
+        self.broken('{"type": "kv", "key": "Total", "value": "$86.20"}',
+                    '{"type": "kv", "key": "Total", "valeu": "$86.20"}', "unknown field 'valeu'")
+
+    def test_unchecked_json_block_fails(self):
+        self.broken("```bash\nexport", '```json\n{"hello": 1}\n```\n\n```bash\nexport', "nothing checks it")
+
+    def test_unlisted_example_fails(self):
+        self.broken("| [`home-check`](../examples/cards/home-check.json) |", "| `home-check` |",
+                    "examples/cards/home-check.json isn't listed")
+
+    def test_broken_link_and_anchor_fail(self):
+        self.broken("(#limits)", "(#limitz)", "no heading for #limitz")
+        self.broken("(../examples/card_loop.py)", "(../examples/card_lop.py)", "broken link")
+        self.broken("examples/validate_card.py card.json", "examples/check_card.py card.json",
+                    "examples/check_card.py doesn't exist")
+
+
+class CodeDriftTests(unittest.TestCase):
+    """Checks that read Swift: run on a scratch copy of the repo with one file changed."""
+
+    def lint_with(self, path, old, new):
+        import shutil
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        for d in ("docs", "schema", "examples", "Tests", "Shared"):
+            shutil.copytree(ROOT / d, root / d, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        text = (root / path).read_text(encoding="utf-8")
+        self.assertIn(old, text, "test is stale")
+        (root / path).write_text(text.replace(old, new, 1), encoding="utf-8")
+        return check_guide.lint(root)
+
+    def test_copy_passes(self):
+        self.assertEqual(self.lint_with("docs/cards.md", "# Writing", "# Writing"), [])
+
+    def test_bar_limit_change_fails(self):
+        errors = self.lint_with("Shared/CardRules.swift", "threadBarLimit = 3", "threadBarLimit = 4")
+        self.assertIn("'Actions in the thread' says 3; the code says 4", "\n".join(errors))
+
+    def test_moved_constant_fails_loudly(self):
+        with self.assertRaises(ValueError):
+            self.lint_with("Shared/CardRules.swift", "static let threadBarLimit = 3", "static var threadBarLimit: Int { 3 }")
+
+    def test_scheme_change_fails(self):
+        errors = self.lint_with("Shared/CardRules.swift", '["https", "maps", "tel"]', '["https", "maps", "tel", "sms"]')
+        self.assertIn("cardlib.LOCAL_SCHEMES", "\n".join(errors))
+        self.assertIn("the `url` note should list", "\n".join(errors))
+
+    def test_test_pointing_at_missing_section_fails(self):
+        errors = self.lint_with("Tests/GuideBehaviourTests.swift", "docs/cards.md#results:", "docs/cards.md#answers:")
+        self.assertIn("points at docs/cards.md#answers, which has no heading", "\n".join(errors))
+
+
+class RuleTests(unittest.TestCase):
+    def card(self, **changes):
+        card = {"v": 2, "minRenderer": 2, "id": "t", "summary": "Test", "body": [], "actions": [
+            {"id": "ok", "label": "OK", "kind": "confirm"}]}
+        card.update(changes)
+        return card
+
+    def test_good_card_has_no_rule_errors(self):
+        self.assertEqual(cardlib.rule_errors(self.card(body=[{"type": "row", "title": "x", "action": "ok"}])), [])
+
+    def test_rules(self):
+        cases = [
+            (self.card(body=[{"type": "row", "title": "x", "action": "nope"}]), "row names action 'nope'"),
+            (self.card(expanded=[{"type": "tabs", "tabs": [{"title": "a", "children": [{"type": "button", "action": "gone"}]}]}]),
+             "card.expanded: button names action 'gone'"),
+            (self.card(actions=[{"id": "a", "label": "A", "kind": "confirm"}] * 2), "duplicate action id 'a'"),
+            (self.card(actions=[{"id": "x", "label": "More", "kind": "expand"}]), "needs an 'expanded' view"),
+            (self.card(actions=[{"id": "x", "label": "Go", "kind": "local", "url": "javascript:alert(1)"}]),
+             "local action needs a url"),
+            (self.card(result={"actionId": "ok", "renderer": 2, "at": 1}), "'result' is set by the phone"),
+        ]
+        for card, fragment in cases:
+            with self.assertRaises(ValueError) as cm:
+                cardlib.card_url(card)
+            self.assertIn(fragment, str(cm.exception))
+
+
+class ValidateCardTests(unittest.TestCase):
+    def test_examples_pass(self):
+        out = io.StringIO()
+        files = sorted(str(p) for p in (ROOT / "examples/cards").glob("*.json"))
+        with redirect_stdout(out):
+            self.assertEqual(validate_card.main(files), 0)
+        self.assertEqual(out.getvalue().count("ok "), len(files))
+
+    def test_reports_every_problem(self):
+        card = {"v": 2, "minRenderer": 2, "id": "t", "summary": "s", "actions": [],
+                "body": [{"type": "row"}] * 7}
+        ok, report = validate_card.check("card.json", json.dumps(card))
+        self.assertFalse(ok)
+        self.assertEqual(report.count("missing required field 'title'"), 7, "not cut off at five")
+
+    def test_bad_json_and_size(self):
+        self.assertFalse(validate_card.check("x", "{")[0])
+        huge = {"v": 2, "minRenderer": 1, "id": "t", "summary": "s", "actions": [],
+                "body": [{"type": "text", "text": "x" * 6000}]}
+        ok, report = validate_card.check("x", json.dumps(huge))
+        self.assertFalse(ok)
+        self.assertIn("card URL is", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

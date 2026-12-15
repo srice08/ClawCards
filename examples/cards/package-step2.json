@@ -1,0 +1,48 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "package",
+ "summary": "Package: Standing desk mat",
+ "body": [
+  {
+   "type": "header",
+   "icon": "shippingbox.fill",
+   "title": "Standing desk mat",
+   "badge": {
+    "label": "Delivered",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "title": "Shipped",
+     "time": "Mon",
+     "state": "done"
+    },
+    {
+     "title": "Out for delivery",
+     "time": "Thu 9:12a",
+     "state": "done"
+    },
+    {
+     "title": "Delivered",
+     "subtitle": "Front porch · photo on file",
+     "time": "Thu 1:47p",
+     "state": "done"
+    }
+   ]
+  }
+ ],
+ "actions": [
+  {
+   "id": "track",
+   "label": "Carrier page",
+   "kind": "local",
+   "url": "https://example.com/track/1Z999"
+  }
+ ],
+ "tint": "#B07D48",
+ "footer": "Lobster · Packages"
+}

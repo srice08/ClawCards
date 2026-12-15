@@ -1,0 +1,356 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "trip-artifact",
+ "summary": "Lisbon trip plan: 5 days, $3,180 budget, packing list. Open to review",
+ "body": [
+  {
+   "type": "header",
+   "icon": "map.fill",
+   "title": "Lisbon trip plan",
+   "subtitle": "Mar 12–16 · 2 travelers",
+   "badge": {
+    "label": "Draft",
+    "tone": "accent"
+   }
+  },
+  {
+   "type": "stats",
+   "items": [
+    {
+     "value": "5",
+     "label": "Days",
+     "icon": "calendar"
+    },
+    {
+     "value": "14",
+     "label": "Stops",
+     "icon": "mappin.and.ellipse"
+    },
+    {
+     "value": "$3.2k",
+     "label": "Budget",
+     "icon": "creditcard.fill"
+    }
+   ]
+  },
+  {
+   "type": "text",
+   "text": "Itinerary, budget and packing list. Open it to check things off.",
+   "style": "caption"
+  }
+ ],
+ "actions": [
+  {
+   "id": "open",
+   "label": "Open plan",
+   "kind": "expand",
+   "icon": "map.fill"
+  },
+  {
+   "id": "looks_good",
+   "label": "Looks good",
+   "kind": "confirm"
+  },
+  {
+   "id": "send_changes",
+   "label": "Send changes",
+   "kind": "submit",
+   "icon": "paperplane.fill"
+  }
+ ],
+ "tint": "#0FA3A3",
+ "footer": "Lobster · Trip plan",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "map.fill",
+   "title": "Lisbon trip plan",
+   "subtitle": "Mar 12–16 · 2 travelers"
+  },
+  {
+   "type": "tabs",
+   "tabs": [
+    {
+     "title": "Plan",
+     "icon": "calendar",
+     "children": [
+      {
+       "type": "section",
+       "title": "Thu · Arrive",
+       "children": [
+        {
+         "type": "timeline",
+         "items": [
+          {
+           "time": "7:40a",
+           "title": "SEA → LIS",
+           "icon": "airplane"
+          },
+          {
+           "time": "6:15p",
+           "title": "Check in · Alfama Garden",
+           "icon": "bed.double.fill"
+          },
+          {
+           "time": "8:30p",
+           "title": "Dinner · Taberna da Rua",
+           "icon": "fork.knife"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "section",
+       "title": "Fri · Alfama & Baixa",
+       "children": [
+        {
+         "type": "timeline",
+         "items": [
+          {
+           "time": "10:00a",
+           "title": "Castelo de São Jorge",
+           "icon": "building.columns.fill"
+          },
+          {
+           "time": "1:00p",
+           "title": "Lunch · Time Out Market",
+           "icon": "fork.knife"
+          },
+          {
+           "time": "4:00p",
+           "title": "Tram 28",
+           "icon": "tram.fill"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "section",
+       "title": "Sat · Sintra",
+       "children": [
+        {
+         "type": "timeline",
+         "items": [
+          {
+           "time": "9:00a",
+           "title": "Pick up car",
+           "icon": "car.fill"
+          },
+          {
+           "time": "10:30a",
+           "title": "Pena Palace",
+           "icon": "building.columns.fill"
+          },
+          {
+           "time": "3:00p",
+           "title": "Cabo da Roca",
+           "icon": "mountain.2.fill"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "section",
+       "title": "Sun · Belém",
+       "children": [
+        {
+         "type": "timeline",
+         "items": [
+          {
+           "time": "10:00a",
+           "title": "Jerónimos Monastery",
+           "icon": "building.columns.fill"
+          },
+          {
+           "time": "12:30p",
+           "title": "Pastéis de Belém",
+           "icon": "cup.and.saucer.fill"
+          },
+          {
+           "time": "7:00p",
+           "title": "Fado night",
+           "icon": "music.note"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "section",
+       "title": "Mon · Home",
+       "children": [
+        {
+         "type": "timeline",
+         "items": [
+          {
+           "time": "8:00a",
+           "title": "Return car",
+           "icon": "car.fill"
+          },
+          {
+           "time": "11:05a",
+           "title": "LIS → SEA",
+           "icon": "airplane"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Budget",
+     "icon": "chart.bar.fill",
+     "children": [
+      {
+       "type": "chart",
+       "kind": "bar",
+       "title": "Estimated spend by category ($)",
+       "points": [
+        {
+         "label": "Flights",
+         "value": 1280
+        },
+        {
+         "label": "Hotel",
+         "value": 668
+        },
+        {
+         "label": "Car",
+         "value": 212
+        },
+        {
+         "label": "Food",
+         "value": 620
+        },
+        {
+         "label": "Sights",
+         "value": 240
+        },
+        {
+         "label": "Other",
+         "value": 160
+        }
+       ],
+       "highlight": "Flights"
+      },
+      {
+       "type": "table",
+       "columns": [
+        "Item",
+        "Est.",
+        "Booked"
+       ],
+       "rows": [
+        [
+         "Flights",
+         "$1,280",
+         "✓"
+        ],
+        [
+         "Hotel, 4 nights",
+         "$668",
+         "✓"
+        ],
+        [
+         "Car, 3 days",
+         "$212",
+         "✓"
+        ],
+        [
+         "Food",
+         "$620",
+         ""
+        ],
+        [
+         "Sights & tours",
+         "$240",
+         ""
+        ],
+        [
+         "Other",
+         "$160",
+         ""
+        ]
+       ]
+      },
+      {
+       "type": "callout",
+       "text": "Booked so far: $2,160 of $3,180.",
+       "tone": "good"
+      }
+     ]
+    },
+    {
+     "title": "Pack",
+     "icon": "suitcase.fill",
+     "children": [
+      {
+       "type": "checklist",
+       "name": "packing",
+       "items": [
+        {
+         "id": "passports",
+         "label": "Passports",
+         "checked": true
+        },
+        {
+         "id": "adapter",
+         "label": "EU plug adapters"
+        },
+        {
+         "id": "rain",
+         "label": "Rain jackets"
+        },
+        {
+         "id": "shoes",
+         "label": "Walking shoes",
+         "checked": true
+        },
+        {
+         "id": "meds",
+         "label": "Meds"
+        },
+        {
+         "id": "license",
+         "label": "Driver's license (car)"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "What should I change?",
+   "children": [
+    {
+     "type": "chips",
+     "name": "changes",
+     "options": [
+      "Slower pace",
+      "More food spots",
+      "Skip Sintra",
+      "Add a beach day"
+     ],
+     "multi": true
+    },
+    {
+     "type": "field",
+     "name": "note",
+     "label": "Anything else",
+     "input": "text"
+    },
+    {
+     "type": "button",
+     "action": "send_changes"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,50 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "home-check",
+ "summary": "Everyone's left. Front door unlocked, garage open. Secure the house?",
+ "body": [
+  {
+   "type": "header",
+   "icon": "house.fill",
+   "title": "Everyone's away",
+   "subtitle": "Left 6 min ago"
+  },
+  {
+   "type": "checklist",
+   "name": "secure",
+   "items": [
+    {
+     "id": "lock",
+     "label": "Lock the front door (unlocked)",
+     "checked": true
+    },
+    {
+     "id": "garage",
+     "label": "Close the garage (open)",
+     "checked": true
+    },
+    {
+     "id": "away",
+     "label": "Thermostat to Away (now 70°)",
+     "checked": true
+    }
+   ]
+  }
+ ],
+ "actions": [
+  {
+   "id": "secure",
+   "label": "Secure all",
+   "kind": "submit",
+   "icon": "lock.fill"
+  },
+  {
+   "id": "ignore",
+   "label": "Leave it",
+   "kind": "confirm"
+  }
+ ],
+ "tint": "#FF9F0A",
+ "footer": "Lobster · Home"
+}

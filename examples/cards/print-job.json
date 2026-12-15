@@ -1,0 +1,94 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "print-job",
+ "summary": "Print: Desk organizer",
+ "body": [
+  {
+   "type": "header",
+   "icon": "printer.fill",
+   "title": "Desk organizer",
+   "subtitle": "Bambu X1C · PLA",
+   "badge": {
+    "label": "Queued",
+    "tone": "neutral"
+   }
+  },
+  {
+   "type": "ring",
+   "value": 0.04,
+   "label": "Heating bed",
+   "sublabel": "Starts in ~3 min"
+  }
+ ],
+ "actions": [
+  {
+   "id": "details",
+   "label": "Details",
+   "kind": "expand"
+  },
+  {
+   "id": "cancel",
+   "label": "Cancel print",
+   "kind": "confirm",
+   "destructive": true
+  }
+ ],
+ "tint": "#34C759",
+ "footer": "Lobster · Printing",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "printer.fill",
+   "title": "Desk organizer",
+   "subtitle": "Bambu X1C · PLA",
+   "badge": {
+    "label": "Queued",
+    "tone": "neutral"
+   }
+  },
+  {
+   "type": "ring",
+   "value": 0.04,
+   "label": "Heating bed",
+   "sublabel": "Starts in ~3 min"
+  },
+  {
+   "type": "swatches",
+   "items": [
+    {
+     "hex": "#2E2E2E",
+     "label": "Charcoal"
+    },
+    {
+     "hex": "#F2C14E",
+     "label": "Mustard"
+    },
+    {
+     "hex": "#3D9970",
+     "label": "Sage"
+    }
+   ]
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "title": "Sliced",
+     "time": "2:02p",
+     "state": "done"
+    },
+    {
+     "title": "Heating",
+     "time": "2:05p",
+     "state": "current"
+    },
+    {
+     "title": "Printing",
+     "subtitle": "3h 10m estimated",
+     "state": "upcoming"
+    }
+   ]
+  }
+ ]
+}
