@@ -94,13 +94,15 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const chat = chatDb();
   const events: Event[] = [];
   const logs: string[] = [];
-  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settles: true, outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
+  let sleepers: { at: number; wake: () => void }[] = [];
+  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settled: undefined as Promise<{ status: "cancelled" }> | undefined, settles: true, outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
   const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>(), taps: memoryStore<{ claim: string }>() };
   const log = (m: string) => void logs.push(m);
   const inFlight = new Map<string, Promise<void>>();
   const make = (shared = false) => createWatcher({
     ...(shared ? { inFlight } : {}), sendingMs: 420_000,
     open: () => (control.openError ? Promise.reject(new Error(control.openError)) : openChatDb(chat.path, BALLOON)),
+    sleep: (ms) => new Promise((wake) => void sleepers.push({ at: control.now + ms, wake })),
     ...stores, owners: o.owners ?? [], pollMs: 1000, now: () => control.now,
     logger: { info: log, warn: log, error: log },
     events: {
@@ -108,7 +110,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
         events.push({ text, options });
         return {
           accepted: control.hang ? new Promise((r) => (control.release = r)) : Promise.resolve(control.accept(events.length)),
-          settled: control.settles ? Promise.resolve({ status: control.outcome }) : new Promise(() => {}),
+          settled: control.settled ?? (control.settles ? Promise.resolve({ status: control.outcome }) : new Promise(() => {})),
         };
       },
     },
@@ -117,6 +119,9 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   let watcher = make();
   const tick = async () => {
     await ready;
+    for (const x of sleepers.filter((x) => x.at <= control.now)) x.wake();
+    sleepers = sleepers.filter((x) => x.at > control.now);
+    await new Promise((r) => setImmediate(r));
     await watcher.tick();
     await new Promise((r) => setImmediate(r)); // deliveries run on their own
   };
@@ -298,8 +303,9 @@ describe("watcher", () => {
   });
 
   test("waits for a send that's still being recorded, without blocking later taps", async () => {
-    const s = setup([record({ status: "sending", guid: "" }), record({ cardId: "other", guid: "CARD-2", versions: [cardVersion(card({ id: "other" }), 0)] })]);
+    const s = setup([record({ cardId: "other", guid: "CARD-2", versions: [cardVersion(card({ id: "other" }), 0)] })]);
     await s.tick();
+    await s.stores.cards.register("dinner", record({ status: "sending", guid: "" }));
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     s.chat.tap({ answers: "CARD-2", url: answered(card({ id: "other" }), { actionId: "no" }) });
     s.chat.tap({ url: answered(card(), { actionId: "yes" }), chat: 2, handle: 2 });
@@ -338,19 +344,50 @@ describe("watcher", () => {
     assert.equal(s.events.length, 1, "delivered answers aren't sent again");
   });
 
-  test("redelivers after a crash mid-delivery, saying it may be a repeat", async () => {
+  test("redelivers after a crash, saying it may be a repeat only if the agent may have seen it", async () => {
+    for (const seen of [false, true]) {
+      const s = setup();
+      await s.tick();
+      if (seen) s.control.settles = false;
+      else s.control.hang = true;
+      s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+      await s.tick();
+      await s.tick();
+      assert.equal(s.events.length, 1, "one delivery at a time");
+      s.control.hang = false;
+      s.restart();
+      await s.tick();
+      assert.equal(s.events.length, 2);
+      assert.equal(/may be a repeat/.test(s.events[1]!.text), seen);
+    }
+  });
+
+  test("a turn stopped by a person stays stopped when the service restarts around it", async () => {
     const s = setup();
+    s.restart(true);
     await s.tick();
-    s.control.hang = true;
+    let end = (_: { status: "cancelled" }) => {};
+    s.control.settled = new Promise((r) => (end = r));
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     await s.tick();
+    s.restart(true);
     await s.tick();
-    assert.equal(s.events.length, 1, "one delivery at a time");
-    s.control.hang = false;
-    s.restart();
+    end({ status: "cancelled" });
+    for (const t of [1000, 31_000, 60_000]) {
+      s.control.now = t;
+      await s.tick();
+    }
+    assert.equal(s.events.length, 1);
+    assert.deepEqual((await s.stores.deliveries.entries()).map((e) => e.value.status), ["delivered"]);
+  });
+
+  test("a card whose send was cut off by a restart can still be answered", async () => {
+    const s = setup([record({ status: "sending", guid: "", session: "" })]);
     await s.tick();
-    assert.equal(s.events.length, 2);
-    assert.match(s.events[1]!.text, /may be a repeat/);
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    assert.match(s.events[0]!.text, /this card can't be updated/);
   });
 
   test("a service restart in the same gateway doesn't deliver twice", async () => {
@@ -404,8 +441,9 @@ describe("watcher", () => {
   });
 
   test("waits as long as a slow send may take", async () => {
-    const s = setup([record({ status: "sending", guid: "" })]);
+    const s = setup([]);
     await s.tick();
+    await s.stores.cards.register("dinner", record({ status: "sending", guid: "" }));
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     await s.tick();
     s.control.now = 300_000;
@@ -435,7 +473,7 @@ describe("watcher", () => {
       s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
       await s.tick();
       s.control.outcome = "completed";
-      for (const t of [5000, 60_000]) {
+      for (const t of [60_000, 300_000, 900_000]) {
         s.control.now = t;
         await s.tick();
       }
@@ -587,17 +625,18 @@ describe("watcher", () => {
     assert.equal(s.events.length, 1);
   });
 
-  test("says it may be a repeat when an accepted delivery couldn't be recorded", async () => {
+  test("a turn that's running is left alone when recording it fails", async () => {
     const s = setup();
     await s.tick();
     const register = s.stores.deliveries.register;
     s.stores.deliveries.register = (k, v) => (v.status === "accepted" ? Promise.reject(new Error("locked")) : register(k, v));
     s.restart();
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
-    await s.tick();
-    s.control.now = 5000;
-    await s.tick();
-    assert.match(s.events[1]!.text, /may be a repeat/);
+    for (const t of [0, 5000, 600_000]) {
+      s.control.now = t;
+      await s.tick();
+    }
+    assert.equal(s.events.length, 1);
   });
 
   test("retries a refused delivery with growing waits, then gives up", async () => {

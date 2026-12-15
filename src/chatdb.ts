@@ -47,7 +47,7 @@ export function payloadCard(payload: unknown): Record<string, unknown> | null {
 export async function openChatDb(path: string, balloonId: string): Promise<AnswerSource> {
   // Loaded on use: only the watcher needs SQLite, not the tools.
   const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
   try {
     const query = db.prepare(QUERY);
     const max = db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS latest FROM message");

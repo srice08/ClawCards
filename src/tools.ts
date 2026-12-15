@@ -13,8 +13,8 @@ import { parseChatTarget, type ChatTarget } from "./targets.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update"] as const;
 
-/** How long a card may be "sending" before its reservation lapses. */
-export const reservationMs = (config: Config) => config.sendTimeoutMs + 120_000;
+/** How long a send can take, with a margin. */
+export const sendingMs = (config: Config) => config.sendTimeoutMs + 120_000;
 
 export type ToolDeps = {
   /** null when the config is incomplete: validate still works, sending explains what to set. */
@@ -184,9 +184,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             ...(target.key === here?.key ? { deliveryContext: replyRoute(ctx) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
           });
-          // The reservation outlives the send by a margin and then expires, so
-          // a gateway restart mid-send can't pin the id for 30 days.
-          const reserved = await store.registerIfAbsent(card.id, record("sending"), { ttlMs: reservationMs(config) });
+          // If the gateway stops mid-send, the watcher's next start turns this
+          // into "unknown": the card may have arrived, and can be answered.
+          const reserved = await store.registerIfAbsent(card.id, record("sending"));
           if (!reserved) return fail(idTaken(card.id, await store.lookup(card.id)));
 
           let sent;

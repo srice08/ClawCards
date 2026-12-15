@@ -64,11 +64,9 @@ function load(config: Record<string, unknown> | undefined) {
   const errors: string[] = [];
   const services: string[] = [];
   const base = memoryStore();
-  const ttls: (number | undefined)[] = [];
   const faults = { register: false };
   const store: typeof base = {
     ...base,
-    registerIfAbsent: (k, v, o) => (ttls.push(o?.ttlMs), base.registerIfAbsent(k, v, o)),
     register: (k, v, o) => {
       if (faults.register && (v as { status?: string }).status === "sent") throw new Error("disk full");
       return base.register(k, v, o);
@@ -91,7 +89,7 @@ function load(config: Record<string, unknown> | undefined) {
     const list = factory!(ctx) as AgentTool[];
     return Object.fromEntries(list.map((t) => [t.name, t])) as Record<(typeof TOOL_NAMES)[number], AgentTool>;
   };
-  return { tools, names, services, warnings, errors, store, ttls, faults };
+  return { tools, names, services, warnings, errors, store, faults };
 }
 
 const inIMessage = (to = "+1 (555) 000-0001", agentId = "main"): ToolContext => ({
@@ -311,12 +309,6 @@ describe("clawcards_send", () => {
     assert.equal(d.ok, false);
     assert.match(String(d.error), /must be a chat target string/);
     assert.equal(calls().length, 0);
-  });
-
-  test("reserves the id only briefly, so a crash mid-send can't pin it", async () => {
-    const { tools, ttls } = load({ ...configured, sendTimeoutSeconds: 10 });
-    await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
-    assert.deepEqual(ttls, [130_000]);
   });
 
   test("keeps the id when the send may have gone through, so a retry can't duplicate it", async () => {
