@@ -8,10 +8,13 @@ import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./c
 import type { Config } from "./config.ts";
 import type { AgentTool, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
-import { MAX_VERSIONS, type SentCard } from "./store.ts";
+import { keepVersions, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update"] as const;
+
+/** How long a card may be "sending" before its reservation lapses. */
+export const reservationMs = (config: Config) => config.sendTimeoutMs + 120_000;
 
 export type ToolDeps = {
   /** null when the config is incomplete: validate still works, sending explains what to set. */
@@ -154,6 +157,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           return fail("No chat to send to: this conversation isn't iMessage. Pass `chat` (one of the plugin's recipients).");
         }
 
+        const first = cardVersion(card, 0);
+        if (target.key.startsWith("group:") && first.offers.length && !config.owners.length) {
+          return fail("In a group chat only the plugin's owners can answer a card, and none are set, so these buttons would do nothing. The owner can set plugins.entries.clawcards.config.owners, or send the card without buttons.");
+        }
+
         return lock(card.id, async () => {
           const store = deps.store();
           const t = now();
@@ -161,11 +169,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             cardId: card.id, status, chat: target.raw, chatKey: target.key, guid, session,
             summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey,
             ...(target.key === here?.key ? { deliveryContext: ctx.deliveryContext } : {}),
-            versions: [cardVersion(card, 0)], sentAt: t, updatedAt: t, updates: 0,
+            versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
           });
           // The reservation outlives the send by a margin and then expires, so
           // a gateway restart mid-send can't pin the id for 30 days.
-          const reserved = await store.registerIfAbsent(card.id, record("sending"), { ttlMs: config.sendTimeoutMs + 120_000 });
+          const reserved = await store.registerIfAbsent(card.id, record("sending"), { ttlMs: reservationMs(config) });
           if (!reserved) return fail(idTaken(card.id, await store.lookup(card.id)));
 
           let sent;
@@ -238,9 +246,14 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
 
           // Recorded before sending: the new version can be tapped before
           // imsg returns, and after an unconfirmed send it may still arrive.
-          const versions = prior.versions ?? [];
-          const version = cardVersion(card, (versions.at(-1)?.n ?? -1) + 1);
-          const next: SentCard = { ...prior, versions: [...versions, version].slice(-MAX_VERSIONS) };
+          // Identical content is the same version, so a retried update can't
+          // be answered twice. Numbers are never reused, even after a failed
+          // send: an answer may already have claimed one.
+          const version = cardVersion(card, prior.nextVersion);
+          const same = prior.versions.at(-1)?.print === version.print;
+          const next: SentCard = same
+            ? prior
+            : { ...prior, versions: keepVersions([...prior.versions, version]), nextVersion: prior.nextVersion + 1 };
           await store.register(card.id, next);
           try {
             await deps.imsg().sendBalloon(
@@ -248,14 +261,17 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               signal,
             );
           } catch (e) {
-            if (!(e instanceof ImsgError && e.uncertain)) await store.register(card.id, prior);
+            if (!(e instanceof ImsgError && e.uncertain)) await store.register(card.id, { ...prior, nextVersion: next.nextVersion });
             if (e instanceof ImsgError) return fail(e.message);
             throw e;
           }
           await store.register(card.id, { ...next, updatedAt: now(), updates: prior.updates + 1 });
+          const unchanged = same && version.offers.length
+            ? " Its content is the same as before, so if it was already answered, another tap won't count; to ask again, change something in it."
+            : "";
           const note =
             card.summary === prior.summary
-              ? ""
+              ? unchanged
               : ` Note: Messages keeps the first summary ("${prior.summary}") as the label; put state in the card instead.`;
           return result(`Updated card "${card.id}".${note}`, { ok: true, cardId: card.id, updates: prior.updates + 1 });
         });

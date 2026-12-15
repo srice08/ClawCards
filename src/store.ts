@@ -32,14 +32,29 @@ export type SentCard = {
   sessionKey?: string;
   /** Where the sending conversation's replies go, when the card went there too. */
   deliveryContext?: DeliveryContext;
-  /** Oldest first, the newest MAX_VERSIONS. */
+  /** Oldest first, as many of the newest as keepVersions keeps. */
   versions: CardVersion[];
+  nextVersion: number;
   sentAt: number;
   updatedAt: number;
   updates: number;
 };
 
-export const MAX_VERSIONS = 20;
+const MAX_VERSIONS = 20;
+const MAX_VERSIONS_BYTES = 64 * 1024; // the gateway's store takes 1 MiB a record
+
+/** The newest versions that fit; always the latest. */
+export function keepVersions(versions: CardVersion[]): CardVersion[] {
+  let bytes = 0;
+  let from = versions.length;
+  while (from > 0 && versions.length - from < MAX_VERSIONS) {
+    bytes += Buffer.byteLength(JSON.stringify(versions[from - 1]));
+    if (bytes > MAX_VERSIONS_BYTES && from < versions.length) break;
+    from--;
+  }
+  return versions.slice(from);
+}
+
 const DAYS_30 = 30 * 24 * 3600 * 1000;
 /** Accepted answers, by card guid and version: the claim and the outbox. */
 export const DELIVERIES = { namespace: "answers", maxEntries: 2000, defaultTtlMs: DAYS_30 };

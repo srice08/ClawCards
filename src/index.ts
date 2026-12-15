@@ -8,10 +8,13 @@ import type { Delivery } from "./answers.ts";
 import { openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
 import { DELIVERIES, POSITION, STORE, type SentCard } from "./store.ts";
-import { createToolFactory, TOOL_NAMES } from "./tools.ts";
+import { createToolFactory, reservationMs, TOOL_NAMES } from "./tools.ts";
 import { createWatcher } from "./watcher.ts";
 
 export const PLUGIN_ID = "clawcards";
+
+/** Outlives one registration: a config change registers the plugin again. */
+const inFlight = new Map<string, Promise<void>>();
 
 const plugin = {
   id: PLUGIN_ID,
@@ -57,6 +60,8 @@ const plugin = {
           owners: config.owners,
           logger: api.logger,
           pollMs: config.pollMs,
+          sendingMs: reservationMs(config),
+          inFlight,
         });
         watcher.start();
       },

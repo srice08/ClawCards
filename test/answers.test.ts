@@ -86,7 +86,7 @@ const card = (change: object = {}) => ({
 const record = (change: Partial<SentCard> = {}): SentCard => ({
   cardId: "dinner", status: "sent", chat: OWNER, chatKey: `dm:${OWNER}`, guid: "CARD-1", session: "S", summary: "Dinner on Friday?",
   agentId: "main", sessionKey: "agent:main:main", deliveryContext: { channel: "imessage", to: OWNER },
-  versions: [cardVersion(card(), 0)], sentAt: 0, updatedAt: 0, updates: 0, ...change,
+  versions: [cardVersion(card(), 0)], nextVersion: 1, sentAt: 0, updatedAt: 0, updates: 0, ...change,
 });
 
 type Event = { text: string; options: Record<string, unknown> };
@@ -94,10 +94,12 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const chat = chatDb();
   const events: Event[] = [];
   const logs: string[] = [];
-  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), hang: false, now: 0, openError: "" };
+  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
   const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>() };
   const log = (m: string) => void logs.push(m);
-  const make = () => createWatcher({
+  const inFlight = new Map<string, Promise<void>>();
+  const make = (shared = false) => createWatcher({
+    ...(shared ? { inFlight } : {}), sendingMs: 420_000,
     open: () => (control.openError ? Promise.reject(new Error(control.openError)) : openChatDb(chat.path, BALLOON)),
     ...stores, owners: o.owners ?? [], pollMs: 1000, now: () => control.now,
     logger: { info: log, warn: log, error: log },
@@ -105,7 +107,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
       enqueueSessionEvent(text, options) {
         events.push({ text, options });
         return {
-          accepted: control.hang ? new Promise(() => {}) : Promise.resolve(control.accept(events.length)),
+          accepted: control.hang ? new Promise((r) => (control.release = r)) : Promise.resolve(control.accept(events.length)),
           settled: Promise.resolve({ status: "completed" }),
         };
       },
@@ -118,7 +120,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
     await watcher.tick();
     await new Promise((r) => setImmediate(r)); // deliveries run on their own
   };
-  return { chat, events, logs, control, stores, tick, restart: () => (watcher = make()) };
+  return { chat, events, logs, control, stores, tick, restart: (shared = false) => (watcher = make(shared)) };
 }
 const factsOf = (e: Event) => JSON.parse(e.text.slice(e.text.indexOf("{"), e.text.lastIndexOf("}") + 1));
 
@@ -319,6 +321,77 @@ describe("watcher", () => {
     await s.tick();
     assert.equal(s.events.length, 2);
     assert.match(s.events[1]!.text, /may be a repeat/);
+  });
+
+  test("a service restart in the same gateway doesn't deliver twice", async () => {
+    for (const outcome of [{ ok: true }, { ok: false, error: "busy" }] as const) {
+      const s = setup();
+      s.restart(true);
+      await s.tick();
+      s.control.hang = true;
+      s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+      await s.tick();
+      s.restart(true);
+      await s.tick();
+      assert.equal(s.events.length, 1);
+      s.control.hang = false;
+      s.control.release(outcome);
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.equal(s.events.length, outcome.ok ? 1 : 2, "taken over only after a refusal");
+    }
+  });
+
+  test("content that can't be judged is skipped, and later answers still arrive", async () => {
+    const s = setup();
+    await s.tick();
+    const json = JSON.stringify({ ...card(), result: { actionId: "yes" } });
+    const raw = (extra: string) => PLAIN + Buffer.from(json.replace("{", `{"x":${extra},`)).toString("base64");
+    s.chat.tap({ url: raw("1e999") });
+    s.chat.tap({ url: raw("[".repeat(8000) + "]".repeat(8000)) });
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    assert.equal(s.logs.filter((l) => /unreadable content/.test(l)).length, 2);
+    assert.ok(!s.logs.some((l) => /Full Disk/.test(l)));
+  });
+
+  test("a storage error is retried, not skipped", async () => {
+    const s = setup();
+    await s.tick();
+    const lookup = s.stores.cards.lookup;
+    s.stores.cards.lookup = () => Promise.reject(new Error("database is locked"));
+    s.restart();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 0);
+    s.stores.cards.lookup = lookup;
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 1);
+  });
+
+  test("waits as long as a slow send may take", async () => {
+    const s = setup([record({ status: "sending", guid: "" })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    s.control.now = 300_000;
+    await s.tick();
+    await s.stores.cards.register("dinner", record());
+    await s.tick();
+    assert.equal(s.events.length, 1);
+  });
+
+  test("a tap on a version no longer on record is reported as uncertain, and leaves the newest open", async () => {
+    const pay = card({ actions: [{ id: "yes", label: "Pay now", kind: "confirm" }] });
+    const s = setup([record({ versions: [cardVersion(pay, 25)], nextVersion: 26 })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    s.chat.tap({ url: answered(pay, { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    assert.match(s.events[0]!.text, /not certain which version/);
+    assert.ok(!/not certain|earlier version/.test(s.events[1]!.text));
   });
 
   test("retries a refused delivery with growing waits, then gives up", async () => {

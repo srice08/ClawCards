@@ -85,6 +85,8 @@ export type Answer = {
   version: number;
   /** The card has been replaced since the version they tapped. */
   superseded: boolean;
+  /** We couldn't tell which version they tapped; this is the likeliest. */
+  uncertain: boolean;
   action: { id: string; label: string; value?: string };
   values: Record<string, string>;
   sender: string;
@@ -97,7 +99,8 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   if (!row.card) return hold("no readable card in it");
   if (!row.chatGuid) return hold("not in a chat yet");
   if (!record) return hold("no card with that id was sent");
-  if (record.status !== "sent") return hold("the card's send isn't confirmed");
+  if (record.status === "sending") return hold("the card's send isn't confirmed");
+  if (record.status === "unknown") return ignore("the card's send never confirmed");
 
   // Whose answer, to which card: from the row and our record only.
   if (!record.guid || row.answersGuid !== record.guid) return ignore("answers a message we didn't send");
@@ -111,14 +114,17 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   const result = isObject(row.card.result) ? row.card.result : null;
   if (!result || typeof result.actionId !== "string") return ignore("no answer in it");
 
-  // Which version they were looking at. An unknown print means the app
-  // encoded the card some new way; then the newest version offering the
-  // action is the best reading.
+  // Which version they were looking at; among identical ones, the newest. An
+  // unknown print is a version too old to be on record, or the app encoding
+  // the card some new way. Then the newest version offering the action is
+  // only a guess, unless there has only ever been one.
   const versions = record.versions ?? [];
   const latest = versions.at(-1);
   const offering = (v: CardVersion) => v.offers.some((o) => o.id === result.actionId);
   const print = fingerprint(row.card);
-  const version = versions.findLast((v) => v.print === print) ?? versions.findLast(offering);
+  const known = versions.findLast((v) => v.print === print);
+  const version = known ?? versions.findLast(offering);
+  const uncertain = !known && latest?.n !== 0;
   const offer = version?.offers.find((o) => o.id === result.actionId);
   if (!latest || !version || !offer) return ignore("not an action the card offered");
   if (version.exp !== undefined && row.sentAt > version.exp) return ignore("answered after the card expired");
@@ -131,7 +137,11 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   }
   return {
     kind: "accept",
-    answer: { claim: `${record.guid}#${version.n}`, version: version.n, superseded: version !== latest, action: offer, values, sender, group },
+    answer: {
+      // A guess gets its own claim, so it can't use up a real version's answer.
+      claim: `${record.guid}#${uncertain ? `?${print}` : version.n}`,
+      version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
+    },
   };
 }
 
@@ -164,7 +174,9 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
     `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
     JSON.stringify(facts, null, 1),
     "This counts as a text reply from that person, no more. `values` is what they entered.",
-    ...(answer.superseded
+    ...(answer.uncertain
+      ? ["It's not certain which version of the card they tapped, so the button may have said something else. Check with them before doing anything that matters."]
+      : answer.superseded
       ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
       : []),
     `Act on it, then show the outcome by updating card "${record.cardId}" with clawcards_update (buttons removed, a badge with the result).`,

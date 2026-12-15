@@ -10,7 +10,8 @@ import { configSchema, parseConfig } from "../src/config.ts";
 import type { AgentTool, PluginApi, ToolContext, ToolFactory } from "../src/host.ts";
 import { balloonArgs, createImsg, parseSendOutput } from "../src/imsg.ts";
 import plugin from "../src/index.ts";
-import { memoryStore } from "../src/store.ts";
+import { cardVersion } from "../src/answers.ts";
+import { keepVersions, memoryStore, type SentCard } from "../src/store.ts";
 import { parseChatTarget } from "../src/targets.ts";
 import { TOOL_NAMES } from "../src/tools.ts";
 
@@ -264,7 +265,7 @@ describe("clawcards_send", () => {
         cardId: card.id, status: "sent", chat: "+1 (555) 000-0001", chatKey: "dm:+15550000001", guid: "GUID-1",
         session: "SESSION-1", summary: card.summary, agentId: "main", sessionKey: "agent:main:imessage:dm",
         deliveryContext: { channel: "imessage", to: "+1 (555) 000-0001" },
-        versions: 1, sentAt: 0, updatedAt: 0, updates: 0,
+        versions: 1, nextVersion: 1, sentAt: 0, updatedAt: 0, updates: 0,
       },
     );
   });
@@ -289,7 +290,7 @@ describe("clawcards_send", () => {
 
   test("sends only to the current conversation or a configured recipient", async () => {
     resetCalls();
-    const { tools } = load({ ...configured, recipients: ["imessage:+15550000002", "chat_guid:any;+;chat123"] });
+    const { tools } = load({ ...configured, owners: ["+15550000001"], recipients: ["imessage:+15550000002", "chat_guid:any;+;chat123"] });
     const t = tools(inIMessage());
     const other = await call(t.clawcards_send, { card: { ...exampleCard(), id: "a" }, chat: "+15550000003" });
     assert.equal(other.ok, false);
@@ -353,6 +354,15 @@ describe("clawcards_send", () => {
     assert.match(errors[0]!, /sent but couldn't be recorded: disk full/);
   });
 
+  test("refuses buttons in a group when no one could answer them", async () => {
+    const group = inIMessage("chat_guid:any;+;chat123");
+    const noOwners = await call(load(configured).tools(group).clawcards_send, { card: exampleCard() });
+    assert.match(String(noOwners.error), /only the plugin's owners can answer/);
+    assert.equal((await call(load({ ...configured, owners: ["+15550000001"] }).tools(group).clawcards_send, { card: exampleCard() })).ok, true);
+    const plain = { ...exampleCard(), actions: [], body: exampleCard().body.map(({ action: _, ...n }: Record<string, unknown>) => n) };
+    assert.equal((await call(load(configured).tools(group).clawcards_send, { card: plain })).ok, true);
+  });
+
   test("needs a chat when the conversation isn't iMessage", async () => {
     const { tools } = load(configured);
     const d = await call(tools({ agentId: "main", deliveryContext: { channel: "telegram", to: "123" } }).clawcards_send, { card: exampleCard() });
@@ -405,15 +415,26 @@ describe("clawcards_update", () => {
     assert.equal((await store.lookup(card.id) as { updates: number }).updates, 2);
   });
 
-  test("remembers a version that may have arrived, and forgets one that didn't", async () => {
+  test("numbers each version once, whatever happens to its send", async () => {
     const { tools, store } = load(configured);
-    const count = async () => ((await store.lookup(exampleCard().id)) as { versions: unknown[] }).versions.length;
     const t = tools(inIMessage());
+    const titled = (footer: string) => ({ ...exampleCard(), footer });
+    const numbers = async () => ((await store.lookup(exampleCard().id)) as SentCard).versions.map((v) => v.n);
     await call(t.clawcards_send, { card: exampleCard() });
-    await withMode("errorjson", () => call(t.clawcards_update, { card: exampleCard() }));
-    assert.equal(await count(), 1, "a definite failure leaves the record as it was");
-    await withMode("noguid", () => call(t.clawcards_update, { card: exampleCard() }));
-    assert.equal(await count(), 2, "an unconfirmed update can still be tapped");
+    await withMode("errorjson", () => call(t.clawcards_update, { card: titled("a") }));
+    assert.deepEqual(await numbers(), [0], "a definite failure leaves no version behind");
+    await withMode("noguid", () => call(t.clawcards_update, { card: titled("b") }));
+    assert.deepEqual(await numbers(), [0, 2], "an unconfirmed update can still be tapped; 1 isn't reused");
+    const retry = await t.clawcards_update.execute("c", { card: titled("b") });
+    assert.deepEqual(await numbers(), [0, 2], "the same content is the same version");
+    assert.match(retry.content[0]!.text, /already answered, another tap won't count/);
+  });
+
+  test("keeps the newest versions within a size limit", () => {
+    const v = (n: number, size = 1) => ({ ...cardVersion(exampleCard(), n), inputs: ["x".repeat(size)] });
+    assert.deepEqual(keepVersions(Array.from({ length: 30 }, (_, n) => v(n))).map((x) => x.n), Array.from({ length: 20 }, (_, i) => i + 10));
+    assert.deepEqual(keepVersions([v(0, 30_000), v(1, 30_000), v(2, 30_000)]).map((x) => x.n), [1, 2]);
+    assert.deepEqual(keepVersions([v(0), v(1, 90_000)]).map((x) => x.n), [1]);
   });
 
   test("refuses an unknown card, or another agent's", async () => {

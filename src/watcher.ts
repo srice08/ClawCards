@@ -4,12 +4,13 @@
 // claimed and stored with its event text first, then delivered, then marked.
 // The read position only moves past rows that are settled.
 
-import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow } from "./answers.ts";
+import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
 import type { KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
 import type { SentCard } from "./store.ts";
 
-export const HOLD_MS = 60_000; // how long a row may wait for its other half
+/** How long a row may wait for its other half; longer while its card is being sent. */
+export const HOLD_MS = 60_000;
 const BATCH = 200;
 const MAX_ATTEMPTS = 10;
 const MAX_BACKOFF_MS = 5 * 60_000;
@@ -23,6 +24,13 @@ export type WatcherDeps = {
   owners: string[];
   logger: PluginLogger;
   pollMs: number;
+  /** How long a card's record may say "sending". */
+  sendingMs: number;
+  /**
+   * Deliveries under way, by claim. Shared between watchers in one process,
+   * so restarting the service doesn't deliver one twice.
+   */
+  inFlight?: Map<string, Promise<void>>;
   now?: () => number;
 };
 
@@ -33,6 +41,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function createWatcher(deps: WatcherDeps) {
   const now = deps.now ?? Date.now;
   const { logger } = deps;
+  const inFlight = deps.inFlight ?? new Map<string, Promise<void>>();
   let source: AnswerSource | undefined;
   let rowid: number | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -56,8 +65,19 @@ export function createWatcher(deps: WatcherDeps) {
       rowid = saved === undefined ? latest : Math.min(saved, latest);
       if (saved !== rowid) await deps.position.register("chat.db", { rowid });
       for (const { key, value } of await deps.deliveries.entries()) {
-        if (value.status === "pending" && !pending.has(key)) {
-          pending.set(key, { claim: key, delivery: value, repeat: true, dueAt: 0, busy: false });
+        if (value.status !== "pending" || pending.has(key)) continue;
+        const p: Pending = { claim: key, delivery: value, repeat: true, dueAt: 0, busy: false };
+        pending.set(key, p);
+        const other = inFlight.get(key);
+        if (other) {
+          // An earlier watcher here is still delivering it: take over only
+          // if that fails.
+          p.busy = true;
+          void other.then(async () => {
+            const after = await deps.deliveries.lookup(key);
+            if (after?.status === "pending") Object.assign(p, { delivery: after, repeat: false, busy: false });
+            else pending.delete(key);
+          }).catch(() => { p.busy = false; });
         }
       }
     } catch (e) {
@@ -73,12 +93,22 @@ export function createWatcher(deps: WatcherDeps) {
     const cardId = typeof row.card?.id === "string" ? row.card.id : "";
     // The id only finds our record; judge() ties the row to it by guid and chat.
     const record = cardId && Buffer.byteLength(cardId) <= 512 ? await deps.cards.lookup(cardId) : undefined;
-    const verdict = judge(row, record, deps.owners);
+    // What the sender wrote can't be allowed to stop the watcher: content
+    // that breaks judging is settled here. Storage errors still propagate,
+    // and the row is tried again.
+    let verdict: Verdict;
+    let text = "";
+    try {
+      verdict = judge(row, record, deps.owners);
+      if (verdict.kind === "accept") text = answerText(record!, verdict.answer, row.sentAt);
+    } catch {
+      verdict = { kind: "ignore", reason: "unreadable content" };
+    }
     if (verdict.kind === "hold") {
       const key = keyOf(row);
       const since = heldSince.get(key) ?? now();
       heldSince.set(key, since);
-      if (now() - since < HOLD_MS) return false;
+      if (now() - since < (record?.status === "sending" ? deps.sendingMs : HOLD_MS)) return false;
       heldSince.delete(key);
     }
     if (verdict.kind !== "accept") {
@@ -95,7 +125,7 @@ export function createWatcher(deps: WatcherDeps) {
     }
     const delivery: Delivery = {
       tapGuid: row.guid, status: "pending", attempts: 0,
-      text: answerText(record!, answer, row.sentAt), agentId, sessionKey,
+      text, agentId, sessionKey,
       ...(record!.deliveryContext ? { deliveryContext: record!.deliveryContext } : {}),
     };
     if (await deps.deliveries.registerIfAbsent(answer.claim, delivery)) {
@@ -188,7 +218,11 @@ export function createWatcher(deps: WatcherDeps) {
       }
     }
     // Not awaited: a turn may be admitted only after a long one ends.
-    for (const p of pending.values()) if (!p.busy && p.dueAt <= now()) void deliver(p);
+    for (const p of pending.values()) {
+      if (p.busy || p.dueAt > now()) continue;
+      const delivery = deliver(p).finally(() => inFlight.delete(p.claim));
+      inFlight.set(p.claim, delivery);
+    }
   }
 
   function schedule(): void {
