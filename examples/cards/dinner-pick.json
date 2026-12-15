@@ -1,0 +1,52 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "dinner-pick",
+ "summary": "Dinner Friday for 4? Pick a place and time",
+ "body": [
+  {
+   "type": "header",
+   "icon": "fork.knife",
+   "title": "Dinner Friday for 4",
+   "subtitle": "Pick a time, then a place"
+  },
+  {
+   "type": "chips",
+   "name": "time",
+   "options": [
+    "6:00",
+    "6:45",
+    "7:30",
+    "8:15"
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Lark",
+   "trailing": "NW · $$$",
+   "action": "lark"
+  },
+  {
+   "type": "row",
+   "title": "Del Corso",
+   "trailing": "Pizza · $$",
+   "action": "bdc"
+  }
+ ],
+ "actions": [
+  {
+   "id": "lark",
+   "label": "Lark",
+   "kind": "choice",
+   "value": "lark"
+  },
+  {
+   "id": "bdc",
+   "label": "Del Corso",
+   "kind": "choice",
+   "value": "bdc"
+  }
+ ],
+ "tint": "#FF6B35",
+ "footer": "Lobster · Dinner"
+}

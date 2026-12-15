@@ -1,0 +1,55 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "arrival",
+ "summary": "Flight: TP 236 to Lisbon",
+ "body": [
+  {
+   "type": "header",
+   "icon": "airplane.arrival",
+   "title": "Welcome to Lisbon",
+   "subtitle": "Hotel 25 min away",
+   "badge": {
+    "label": "Landed",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "kv",
+   "key": "Bags",
+   "value": "Belt 7"
+  },
+  {
+   "type": "callout",
+   "text": "Check-in is 3p. Ask for early?",
+   "tone": "accent",
+   "icon": "clock.fill"
+  },
+  {
+   "type": "button",
+   "action": "ride"
+  }
+ ],
+ "actions": [
+  {
+   "id": "ride",
+   "label": "Ride to hotel",
+   "kind": "local",
+   "url": "https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff%5Blatitude%5D=38.7139&dropoff%5Blongitude%5D=-9.1394&dropoff%5Bnickname%5D=Casa%20Lumiar%20Hotel",
+   "icon": "car.fill"
+  },
+  {
+   "id": "early",
+   "label": "Ask early",
+   "kind": "confirm"
+  },
+  {
+   "id": "directions",
+   "label": "Directions",
+   "kind": "local",
+   "url": "maps:?daddr=38.7139,-9.1394"
+  }
+ ],
+ "tint": "#0A84FF",
+ "footer": "Lobster · Travel"
+}

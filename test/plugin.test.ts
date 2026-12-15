@@ -1,0 +1,411 @@
+// The plugin end to end, against a fake gateway API and a fake `imsg`
+// executable (so execFile, the argument list and the temp URL file are real).
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { decodeCardUrl } from "../src/card.ts";
+import { configSchema, parseConfig } from "../src/config.ts";
+import type { AgentTool, PluginApi, ToolContext, ToolFactory } from "../src/host.ts";
+import { balloonArgs, createImsg, parseSendOutput } from "../src/imsg.ts";
+import plugin from "../src/index.ts";
+import { memoryStore } from "../src/store.ts";
+import { parseChatTarget } from "../src/targets.ts";
+import { TOOL_NAMES } from "../src/tools.ts";
+
+const root = new URL("../", import.meta.url);
+const TEAM = "ABCDE12345";
+const BALLOON = `com.apple.messages.MSMessageExtensionBalloonPlugin:${TEAM}:com.quietnebula.clawcards.messages`;
+const exampleCard = () => JSON.parse(readFileSync(new URL("examples/cards/dinner-pick.json", root), "utf8"));
+
+// A fake imsg: logs each call (argv and the URL file's contents) and answers
+// like `imsg send-balloon --json`. FAKE_IMSG_FAIL makes it fail.
+const dir = mkdtempSync(join(tmpdir(), "clawcards-test-"));
+const fakeImsg = join(dir, "imsg");
+const log = join(dir, "calls.jsonl");
+writeFileSync(
+  fakeImsg,
+  `#!/usr/bin/env node
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const urlFile = argv[argv.indexOf("--url-file") + 1];
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, url: fs.readFileSync(urlFile, "utf8") }) + "\\n");
+if (process.env.FAKE_IMSG_FAIL) { console.error("error: bridge not running; run imsg launch"); process.exit(1); }
+const n = fs.readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n").length;
+const mode = process.env.FAKE_IMSG_MODE;
+console.log("connecting…");
+if (mode === "noguid") console.log(JSON.stringify({ ok: true }));
+else if (mode === "errorjson") console.log(JSON.stringify({ ok: false, error: { message: "chat not found" } }));
+else if (mode === "pretty") console.log(JSON.stringify({ messageGuid: "GUID-" + n, sessionIdentifier: "SESSION-" + n }, null, 2) + "\\ndone");
+else console.log(JSON.stringify({ messageGuid: "GUID-" + n, sessionIdentifier: "SESSION-" + n }));
+`,
+);
+chmodSync(fakeImsg, 0o755);
+const calls = (): { argv: string[]; url: string }[] =>
+  existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+const resetCalls = () => writeFileSync(log, "");
+const flag = (argv: string[], name: string) => argv[argv.indexOf(name) + 1];
+async function withMode<T>(mode: string, work: () => Promise<T>): Promise<T> {
+  process.env.FAKE_IMSG_MODE = mode;
+  try {
+    return await work();
+  } finally {
+    delete process.env.FAKE_IMSG_MODE;
+  }
+}
+
+/** Register the plugin against a fake API; returns a way to get tools for a context. */
+function load(config: Record<string, unknown> | undefined) {
+  let factory: ToolFactory | undefined;
+  let names: string[] | undefined;
+  const warnings: string[] = [];
+  const errors: string[] = [];
+  const base = memoryStore();
+  const ttls: (number | undefined)[] = [];
+  const faults = { register: false };
+  const store: typeof base = {
+    ...base,
+    registerIfAbsent: (k, v, o) => (ttls.push(o?.ttlMs), base.registerIfAbsent(k, v, o)),
+    register: (k, v, o) => {
+      if (faults.register && (v as { status?: string }).status === "sent") throw new Error("disk full");
+      return base.register(k, v, o);
+    },
+  };
+  const api: PluginApi = {
+    id: "clawcards",
+    pluginConfig: config,
+    logger: { info() {}, warn: (m) => warnings.push(m), error: (m) => errors.push(m) },
+    registerTool(tool, opts) {
+      factory = tool as ToolFactory;
+      names = opts?.names;
+    },
+    runtime: { state: { openKeyedStoreV2: (() => store) as never } },
+  };
+  plugin.register(api);
+  assert.ok(factory);
+  const tools = (ctx: ToolContext) => {
+    const list = factory!(ctx) as AgentTool[];
+    return Object.fromEntries(list.map((t) => [t.name, t])) as Record<(typeof TOOL_NAMES)[number], AgentTool>;
+  };
+  return { tools, names, warnings, errors, store, ttls, faults };
+}
+
+const inIMessage = (to = "+1 (555) 000-0001", agentId = "main"): ToolContext => ({
+  agentId,
+  sessionKey: `agent:${agentId}:imessage:dm`,
+  deliveryContext: { channel: "imessage", to },
+});
+const call = async (tool: AgentTool, params: unknown) => (await tool.execute("call-1", params)).details as Record<string, unknown>;
+const configured = { teamId: TEAM, imsgPath: fakeImsg };
+
+describe("manifest", () => {
+  const manifest = JSON.parse(readFileSync(new URL("openclaw.plugin.json", root), "utf8"));
+  const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
+
+  test("matches the code", () => {
+    assert.equal(manifest.id, plugin.id);
+    assert.deepEqual(manifest.configSchema, configSchema);
+    assert.deepEqual(manifest.contracts.tools, [...TOOL_NAMES]);
+  });
+
+  test("registers exactly the tools the manifest declares", () => {
+    const { names, tools } = load(configured);
+    assert.deepEqual(names, [...TOOL_NAMES]);
+    assert.deepEqual(Object.keys(tools(inIMessage())).sort(), [...TOOL_NAMES].sort());
+  });
+
+  test("package.json points the gateway at the entry, source and built", () => {
+    assert.deepEqual(pkg.openclaw.extensions, ["./src/index.ts"]);
+    assert.deepEqual(pkg.openclaw.runtimeExtensions, ["./dist/index.js"]);
+    for (const f of ["dist", "schema", "renderer.json", "openclaw.plugin.json"]) assert.ok(pkg.files.includes(f), f);
+  });
+});
+
+describe("config", () => {
+  test("builds the balloon id from the team id, with defaults", () => {
+    assert.deepEqual(parseConfig({ teamId: TEAM }), {
+      ok: true,
+      config: { balloonId: BALLOON, imsgPath: "imsg", recipients: [], sendTimeoutMs: 30000 },
+    });
+  });
+
+  test("says what to set when something is missing or wrong", () => {
+    const missing = parseConfig(undefined);
+    assert.ok(!missing.ok && /teamId/.test(missing.problems[0]!));
+    const bad = parseConfig({ teamId: "abc", recipients: "me", sendTimeoutSeconds: 1, balloonId: "" });
+    assert.ok(!bad.ok);
+    assert.equal(bad.problems.length, 3);
+    const badRecipient = parseConfig({ teamId: TEAM, recipients: ["+15550000001", "chat_id:abc"] });
+    assert.ok(!badRecipient.ok && /"chat_id:abc" isn't a chat target/.test(badRecipient.problems[0]!));
+    const wrongBalloon = parseConfig({ balloonId: "com.example:thing" });
+    assert.ok(!wrongBalloon.ok && /must start with/.test(wrongBalloon.problems[0]!));
+  });
+});
+
+describe("chat targets", () => {
+  test("map to imsg arguments", () => {
+    assert.deepEqual(parseChatTarget("chat_id:42")!.args, ["--chat-id", "42"]);
+    assert.deepEqual(parseChatTarget("chat_guid:any;+;chat123")!.args, ["--chat", "any;+;chat123"]);
+    assert.deepEqual(parseChatTarget("imessage:+1 (555) 000-0001")!.args, ["--chat", "+15550000001"]);
+    assert.deepEqual(parseChatTarget("Pat@Example.com")!.args, ["--chat", "pat@example.com"]);
+    assert.deepEqual(parseChatTarget("imessage:chat_id:42")!.args, ["--chat-id", "42"]);
+    assert.deepEqual(parseChatTarget("any:chat_guid:any;+;chat123")!.args, ["--chat", "any;+;chat123"]);
+    assert.deepEqual(parseChatTarget("chat123456")!.args, ["--chat", "chat123456"]);
+    assert.equal(parseChatTarget("chat_id:abc"), null);
+    assert.equal(parseChatTarget("  "), null);
+  });
+
+  test("name the same DM the same way, whatever the service prefix or formatting", () => {
+    const key = (s: string) => parseChatTarget(s)!.key;
+    const same = ["+15550000001", "imessage:+1 555-000-0001", "iMessage;-;+15550000001", "any;-;+15550000001", "chat_guid:SMS;-;+15550000001", "chat_identifier:+15550000001"];
+    for (const s of same) assert.equal(key(s), "dm:+15550000001", s);
+    assert.notEqual(key("any;+;chat123"), key("+15550000001"));
+    assert.equal(key("any;+;chat123"), key("chat_guid:iMessage;+;chat123"));
+    // A group named by guid, identifier or bare id, in any case, is one chat.
+    for (const s of ["any;+;chatABC123", "chat_identifier:chatabc123", "chatABC123", "imessage:chat_identifier:CHATabc123"]) {
+      assert.equal(key(s), "group:chatabc123", s);
+    }
+    assert.equal(key("imessage:chat_id:42"), key("chat_id:42"));
+  });
+});
+
+describe("imsg", () => {
+  test("argument list for a send and an update", () => {
+    const target = parseChatTarget("+15550000001")!;
+    const send = balloonArgs({ target, balloonId: BALLOON, url: "data:,x", summary: "Dinner?" }, "/tmp/u");
+    assert.deepEqual(send, [
+      "send-balloon", "--json", "--chat", "+15550000001", "--balloon-id", BALLOON, "--url-file", "/tmp/u",
+      "--app-name", "ClawCards", "--summary", "Dinner?",
+    ]);
+    const update = balloonArgs({ target, balloonId: BALLOON, url: "u", summary: "s", session: "S", replaceGuid: "G" }, "/f");
+    assert.deepEqual(update.slice(-4), ["--session", "S", "--replace", "G"]);
+    assert.throws(() => balloonArgs({ target, balloonId: BALLOON, url: "u", summary: "s", session: "S" }, "/f"));
+  });
+
+  test("reads the JSON result line", () => {
+    assert.deepEqual(parseSendOutput('log line\n{"messageGuid":"G","sessionIdentifier":"S"}\n'), { guid: "G", session: "S" });
+    assert.deepEqual(parseSendOutput('{"ok":true,"guid":"G"}'), { guid: "G", session: "" });
+    assert.deepEqual(parseSendOutput('{\n  "messageGuid": "G",\n  "sessionIdentifier": "S"\n}\n'), { guid: "G", session: "S" });
+    assert.deepEqual(parseSendOutput('{"messageGuid":"G"}\ntrailing log'), { guid: "G", session: "" });
+    const uncertain = (out: string) => (e: unknown) => (e as { uncertain: boolean }).uncertain === true;
+    assert.throws(() => parseSendOutput("balloon: sent"), uncertain("no json"));
+    assert.throws(() => parseSendOutput('{"ok":true}'), uncertain("no guid"));
+    assert.throws(() => parseSendOutput('{"ok":false,"error":{"message":"chat not found"}}'), (e: unknown) =>
+      (e as { uncertain: boolean; message: string }).uncertain === false && /chat not found/.test((e as Error).message));
+  });
+
+  test("says how to fix a missing binary or a failed send", async () => {
+    const target = parseChatTarget("+15550000001")!;
+    const req = { target, balloonId: BALLOON, url: "data:,x", summary: "s" };
+    await assert.rejects(createImsg({ path: join(dir, "nope"), timeoutMs: 5000 }).sendBalloon(req), /imsg not found .*0\.22\.0/);
+    process.env.FAKE_IMSG_FAIL = "1";
+    try {
+      await assert.rejects(createImsg({ path: fakeImsg, timeoutMs: 5000 }).sendBalloon(req), /bridge not running; run imsg launch/);
+    } finally {
+      delete process.env.FAKE_IMSG_FAIL;
+    }
+  });
+});
+
+describe("clawcards_validate", () => {
+  test("reports the packed size of a good card", async () => {
+    const d = await call(load(undefined).tools({}).clawcards_validate, { card: exampleCard() });
+    assert.equal(d.ok, true);
+    assert.ok((d.bytes as number) > 100 && d.limit === 7168);
+  });
+
+  test("lists every problem with its path, even when the plugin isn't configured", async () => {
+    const card = { ...exampleCard(), tint: "blue", extra: 1 };
+    const r = await load(undefined).tools({}).clawcards_validate.execute("c", { card });
+    assert.equal((r.details as { ok: boolean }).ok, false);
+    assert.match(r.content[0]!.text, /2 problems:\n- card\.tint: "blue" does not match/);
+    assert.match(r.content[0]!.text, /card: unknown field 'extra'/);
+  });
+
+  test("refuses a card too big to send, saying what to do", async () => {
+    const card = { ...exampleCard(), minRenderer: 1, body: [{ type: "text", text: "x".repeat(6000) }] };
+    const d = await call(load(undefined).tools({}).clawcards_validate, { card });
+    assert.equal(d.ok, false);
+    assert.match(String(d.error), /card URL is \d+ bytes.*Move detail into "expanded"/);
+  });
+});
+
+describe("clawcards_send", () => {
+  test("sends to the iMessage conversation the agent is in and records the card", async () => {
+    resetCalls();
+    const { tools, store } = load(configured);
+    const card = exampleCard();
+    const d = await call(tools(inIMessage()).clawcards_send, { card });
+    assert.deepEqual(d, { ok: true, cardId: card.id, guid: "GUID-1", updatable: true });
+    const [c] = calls();
+    assert.equal(flag(c!.argv, "--chat"), "+15550000001");
+    assert.equal(flag(c!.argv, "--balloon-id"), BALLOON);
+    assert.equal(flag(c!.argv, "--summary"), card.summary);
+    assert.deepEqual(decodeCardUrl(c!.url), card);
+    assert.ok(!existsSync(flag(c!.argv, "--url-file")!), "the temp URL file is removed");
+    const saved = await store.lookup(card.id);
+    assert.deepEqual(
+      { ...(saved as object), sentAt: 0, updatedAt: 0 },
+      {
+        cardId: card.id, status: "sent", chat: "+1 (555) 000-0001", chatKey: "dm:+15550000001", guid: "GUID-1",
+        session: "SESSION-1", summary: card.summary, agentId: "main", sessionKey: "agent:main:imessage:dm",
+        sentAt: 0, updatedAt: 0, updates: 0,
+      },
+    );
+  });
+
+  test("refuses a second card with the same id, pointing at update", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    assert.equal(d.ok, false);
+    assert.match(String(d.error), /already sent.*clawcards_update/);
+    assert.equal(calls().length, 1);
+  });
+
+  test("sends a racing duplicate only once", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const results = await Promise.all([1, 2, 3].map(() => call(tools(inIMessage()).clawcards_send, { card: exampleCard() })));
+    assert.equal(results.filter((r) => r.ok).length, 1);
+    assert.equal(calls().length, 1);
+  });
+
+  test("sends only to the current conversation or a configured recipient", async () => {
+    resetCalls();
+    const { tools } = load({ ...configured, recipients: ["imessage:+15550000002", "chat_guid:any;+;chat123"] });
+    const t = tools(inIMessage());
+    const other = await call(t.clawcards_send, { card: { ...exampleCard(), id: "a" }, chat: "+15550000003" });
+    assert.equal(other.ok, false);
+    assert.match(String(other.error), /neither.*recipients/);
+    assert.equal((await call(t.clawcards_send, { card: { ...exampleCard(), id: "b" }, chat: "iMessage;-;+1 555 000 0002" })).ok, true);
+    assert.equal((await call(t.clawcards_send, { card: { ...exampleCard(), id: "c" }, chat: "chat_guid:iMessage;+;chat123" })).ok, true);
+    assert.equal((await call(t.clawcards_send, { card: { ...exampleCard(), id: "d" }, chat: "any;-;+15550000001" })).ok, true, "the current chat by another name");
+    assert.deepEqual(calls().map((c) => flag(c.argv, "--chat")), ["iMessage;-;+15550000002", "iMessage;+;chat123", "any;-;+15550000001"]);
+  });
+
+  test("refuses a chat that isn't a string instead of falling back to the current one", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard(), chat: 15550000002 });
+    assert.equal(d.ok, false);
+    assert.match(String(d.error), /must be a chat target string/);
+    assert.equal(calls().length, 0);
+  });
+
+  test("reserves the id only briefly, so a crash mid-send can't pin it", async () => {
+    const { tools, ttls } = load({ ...configured, sendTimeoutSeconds: 10 });
+    await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    assert.deepEqual(ttls, [130_000]);
+  });
+
+  test("keeps the id when the send may have gone through, so a retry can't duplicate it", async () => {
+    resetCalls();
+    const { tools, store } = load(configured);
+    const first = await withMode("noguid", () => call(tools(inIMessage()).clawcards_send, { card: exampleCard() }));
+    assert.equal(first.ok, false);
+    assert.equal(first.maybeSent, true);
+    assert.match(String(first.error), /Don't send it again.*new id/);
+    assert.equal((await store.lookup(exampleCard().id) as { status: string }).status, "unknown");
+    const retry = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    assert.match(String(retry.error), /may already have arrived/);
+    const update = await call(tools(inIMessage()).clawcards_update, { card: exampleCard() });
+    assert.match(String(update.error), /didn't confirm/);
+    assert.equal(calls().length, 1);
+  });
+
+  test("frees the id when imsg reports a definite failure", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const d = await withMode("errorjson", () => call(tools(inIMessage()).clawcards_send, { card: exampleCard() }));
+    assert.match(String(d.error), /chat not found/);
+    assert.equal((await call(tools(inIMessage()).clawcards_send, { card: exampleCard() })).ok, true);
+  });
+
+  test("reads imsg's result when it's pretty-printed", async () => {
+    const { tools } = load(configured);
+    const d = await withMode("pretty", () => call(tools(inIMessage()).clawcards_send, { card: exampleCard() }));
+    assert.equal(d.ok, true);
+  });
+
+  test("says so when a sent card can't be recorded, instead of inviting a resend", async () => {
+    const { tools, faults, errors } = load(configured);
+    faults.register = true;
+    const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    assert.equal(d.ok, true);
+    assert.equal(d.updatable, false);
+    assert.match(errors[0]!, /sent but couldn't be recorded: disk full/);
+  });
+
+  test("needs a chat when the conversation isn't iMessage", async () => {
+    const { tools } = load(configured);
+    const d = await call(tools({ agentId: "main", deliveryContext: { channel: "telegram", to: "123" } }).clawcards_send, { card: exampleCard() });
+    assert.equal(d.ok, false);
+    assert.match(String(d.error), /isn't iMessage/);
+  });
+
+  test("explains the missing config instead of sending", async () => {
+    resetCalls();
+    const { tools, warnings } = load({});
+    const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    assert.equal(d.ok, false);
+    assert.match(String(d.error), /isn't configured yet.*teamId/);
+    assert.match(warnings[0]!, /not configured/);
+    assert.equal(calls().length, 0);
+  });
+
+  test("frees the id when imsg fails, so the agent can retry", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    process.env.FAKE_IMSG_FAIL = "1";
+    try {
+      const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+      assert.match(String(d.error), /run imsg launch/);
+    } finally {
+      delete process.env.FAKE_IMSG_FAIL;
+    }
+    assert.equal((await call(tools(inIMessage()).clawcards_send, { card: exampleCard() })).ok, true);
+  });
+});
+
+describe("clawcards_update", () => {
+  test("replaces the card in its session, pointing at the original", async () => {
+    resetCalls();
+    const { tools, store } = load(configured);
+    const card = exampleCard();
+    await call(tools(inIMessage()).clawcards_send, { card });
+    // Closed after an answer: no buttons, so rows no longer name actions.
+    const done = { ...card, actions: [], body: card.body.map(({ action: _, ...node }: Record<string, unknown>) => node) };
+    const d = await call(tools(inIMessage()).clawcards_update, { card: done });
+    assert.deepEqual(d, { ok: true, cardId: card.id, updates: 1 });
+    const [, c] = calls();
+    assert.equal(flag(c!.argv, "--session"), "SESSION-1");
+    assert.equal(flag(c!.argv, "--replace"), "GUID-1");
+    assert.equal(flag(c!.argv, "--chat"), "+15550000001");
+    assert.deepEqual(decodeCardUrl(c!.url), done);
+    // A second update still points at the original card.
+    await call(tools(inIMessage()).clawcards_update, { card: done });
+    assert.equal(flag(calls()[2]!.argv, "--replace"), "GUID-1");
+    assert.equal((await store.lookup(card.id) as { updates: number }).updates, 2);
+  });
+
+  test("refuses an unknown card, or another agent's", async () => {
+    const { tools } = load(configured);
+    const unknown = await call(tools(inIMessage()).clawcards_update, { card: exampleCard() });
+    assert.match(String(unknown.error), /send it with clawcards_send first/);
+    await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    const other = await call(tools(inIMessage(undefined, "family")).clawcards_update, { card: exampleCard() });
+    assert.match(String(other.error), /another agent/);
+    const anonymous = await call(tools({ deliveryContext: { channel: "imessage", to: "+15550000001" } }).clawcards_update, { card: exampleCard() });
+    assert.match(String(anonymous.error), /another agent/, "a missing agent id doesn't bypass the check");
+  });
+
+  test("notes that Messages keeps the first summary", async () => {
+    const { tools } = load(configured);
+    await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    const r = await tools(inIMessage()).clawcards_update.execute("c", { card: { ...exampleCard(), summary: "Dinner: done" } });
+    assert.match(r.content[0]!.text, /keeps the first summary/);
+  });
+});

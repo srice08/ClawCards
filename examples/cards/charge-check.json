@@ -1,0 +1,48 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "charge-check",
+ "summary": "Charge: $482.16 at Northwind Outfitters",
+ "body": [
+  {
+   "type": "header",
+   "icon": "creditcard.fill",
+   "title": "$482.16",
+   "subtitle": "Northwind Outfitters",
+   "badge": {
+    "label": "Unusual",
+    "tone": "warn"
+   }
+  },
+  {
+   "type": "kv",
+   "key": "When",
+   "value": "Today 2:14a"
+  },
+  {
+   "type": "kv",
+   "key": "Card",
+   "value": "Travel card"
+  },
+  {
+   "type": "text",
+   "text": "First purchase there, online. Your usual charge is about $60.",
+   "style": "caption"
+  }
+ ],
+ "actions": [
+  {
+   "id": "mine",
+   "label": "Mine",
+   "kind": "confirm"
+  },
+  {
+   "id": "not_mine",
+   "label": "Not mine",
+   "kind": "confirm",
+   "destructive": true
+  }
+ ],
+ "tint": "#FF9F0A",
+ "footer": "Lobster · Money"
+}

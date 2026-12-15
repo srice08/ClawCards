@@ -1,0 +1,144 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "travel-import",
+ "summary": "Import Lisbon trip? 2 flights, 4 hotel nights, 1 car; 1 gap",
+ "body": [
+  {
+   "type": "header",
+   "icon": "airplane.departure",
+   "title": "Lisbon, Mar 12–16",
+   "subtitle": "3 forwarded bookings",
+   "badge": {
+    "label": "Review",
+    "tone": "warn"
+   }
+  },
+  {
+   "type": "text",
+   "text": "2 flights, 4 hotel nights, 1 rental car",
+   "style": "caption"
+  },
+  {
+   "type": "callout",
+   "text": "The car booking has no pickup time. I'll ask the agency unless you add it.",
+   "tone": "warn"
+  }
+ ],
+ "actions": [
+  {
+   "id": "approve",
+   "label": "Import",
+   "kind": "confirm",
+   "icon": "tray.and.arrow.down.fill"
+  },
+  {
+   "id": "review",
+   "label": "Details",
+   "kind": "expand"
+  },
+  {
+   "id": "decline",
+   "label": "Skip",
+   "kind": "confirm",
+   "destructive": true
+  },
+  {
+   "id": "import_edit",
+   "label": "Import edits",
+   "kind": "submit"
+  }
+ ],
+ "tint": "#0A84FF",
+ "footer": "Lobster · Travel",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "airplane.departure",
+   "title": "Lisbon, Mar 12–16",
+   "subtitle": "3 bookings · 2 travelers"
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "time": "Thu 7:40a",
+     "title": "SEA → LIS",
+     "subtitle": "TP 218 · seat 14C",
+     "icon": "airplane"
+    },
+    {
+     "time": "Thu 6:15p",
+     "title": "Hotel Alfama Garden",
+     "subtitle": "4 nights · conf. 88213",
+     "icon": "bed.double.fill"
+    },
+    {
+     "time": "Sat 9:00a",
+     "title": "Rental car",
+     "subtitle": "No pickup time in the email",
+     "icon": "car.fill",
+     "state": "warn"
+    },
+    {
+     "time": "Mon 11:05a",
+     "title": "LIS → SEA",
+     "subtitle": "TP 217 · seat 14C",
+     "icon": "airplane"
+    }
+   ]
+  },
+  {
+   "type": "stats",
+   "items": [
+    {
+     "value": "2",
+     "label": "Flights",
+     "icon": "airplane"
+    },
+    {
+     "value": "4",
+     "label": "Nights",
+     "icon": "bed.double.fill"
+    },
+    {
+     "value": "$1,948",
+     "label": "Total",
+     "tone": "neutral"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Fill the gap",
+   "children": [
+    {
+     "type": "field",
+     "name": "pickup",
+     "label": "Car pickup time (e.g. 9:30a)",
+     "input": "time"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Travelers",
+   "children": [
+    {
+     "type": "chips",
+     "name": "travelers",
+     "options": [
+      "Stephen",
+      "Alex",
+      "Sam"
+     ],
+     "multi": true
+    }
+   ]
+  },
+  {
+   "type": "button",
+   "action": "import_edit"
+  }
+ ]
+}

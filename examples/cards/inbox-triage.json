@@ -1,0 +1,126 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "inbox-triage",
+ "summary": "4 emails need a decision. Answer all at once",
+ "body": [
+  {
+   "type": "header",
+   "icon": "tray.full.fill",
+   "title": "4 emails need you",
+   "subtitle": "Decide now, I'll do them together"
+  },
+  {
+   "type": "kv",
+   "key": "School",
+   "value": "Form due Fri"
+  },
+  {
+   "type": "kv",
+   "key": "Contractor",
+   "value": "$4,200 estimate"
+  },
+  {
+   "type": "kv",
+   "key": "Airline",
+   "value": "+35 min"
+  },
+  {
+   "type": "kv",
+   "key": "Newsletter",
+   "value": "3 unread"
+  }
+ ],
+ "actions": [
+  {
+   "id": "do_all",
+   "label": "Do all 4",
+   "kind": "submit",
+   "icon": "checkmark.circle.fill"
+  },
+  {
+   "id": "decide",
+   "label": "Decide",
+   "kind": "expand",
+   "icon": "checklist"
+  }
+ ],
+ "tint": "#5E5CE6",
+ "footer": "Lobster · Inbox",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "tray.full.fill",
+   "title": "4 emails need you",
+   "subtitle": "Decide now, I'll do them together"
+  },
+  {
+   "type": "text",
+   "text": "School: field trip form due Fri",
+   "style": "title"
+  },
+  {
+   "type": "chips",
+   "name": "school",
+   "options": [
+    "Sign & send",
+    "Remind me",
+    "Archive"
+   ]
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "type": "text",
+   "text": "Contractor: revised estimate $4,200",
+   "style": "title"
+  },
+  {
+   "type": "chips",
+   "name": "contractor",
+   "options": [
+    "Accept",
+    "Ask why",
+    "Later"
+   ]
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "type": "text",
+   "text": "Airline: schedule change, +35 min",
+   "style": "title"
+  },
+  {
+   "type": "chips",
+   "name": "airline",
+   "options": [
+    "Accept",
+    "Find options"
+   ]
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "type": "text",
+   "text": "Newsletter: 3 unread issues",
+   "style": "title"
+  },
+  {
+   "type": "chips",
+   "name": "newsletter",
+   "options": [
+    "Summarize",
+    "Unsubscribe",
+    "Archive"
+   ]
+  },
+  {
+   "type": "button",
+   "action": "do_all"
+  }
+ ]
+}

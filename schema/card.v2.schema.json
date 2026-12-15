@@ -1,0 +1,1186 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/srice08/ClawCards/schema/card.v2.schema.json",
+ "title": "ClawCards card, schema v2",
+ "description": "The JSON an agent sends as a ClawCards card (README \"Cards\" and \"Versioning\"). The contract for v 2; a breaking change adds card.v<N>.schema.json. Shared/Card.swift is the decoder; Tests/CardJSONSchemaTests.swift keeps the two in step.",
+ "type": "object",
+ "required": [
+  "v",
+  "minRenderer",
+  "id",
+  "summary",
+  "body",
+  "actions"
+ ],
+ "additionalProperties": false,
+ "properties": {
+  "v": {
+   "const": 2,
+   "description": "Schema version (CardSchema.current)."
+  },
+  "minRenderer": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 2,
+   "description": "Oldest renderer that can draw the card (rendererVersion); older apps show the summary."
+  },
+  "id": {
+   "type": "string",
+   "minLength": 1
+  },
+  "summary": {
+   "type": "string",
+   "minLength": 1,
+   "description": "Text fallback for the transcript and notifications."
+  },
+  "tint": {
+   "type": "string",
+   "pattern": "^#[0-9A-Fa-f]{6}$",
+   "description": "#RRGGBB; tints the card's accents."
+  },
+  "footer": {
+   "type": "string"
+  },
+  "exp": {
+   "type": "number",
+   "description": "Expiry, seconds since 1970."
+  },
+  "body": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/node"
+   },
+   "description": "Nodes shown in the thread: a header and one or two compact blocks. Check the fit with examples/check_fit.py (docs/cards.md)."
+  },
+  "expanded": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/node"
+   },
+   "description": "Nodes for the full-screen view, opened by an action of kind expand: lists, charts, tables and inputs that don't fit the thread."
+  },
+  "actions": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/action"
+   }
+  },
+  "result": {
+   "$ref": "#/$defs/result"
+  }
+ },
+ "$defs": {
+  "tone": {
+   "enum": [
+    "neutral",
+    "good",
+    "warn",
+    "bad",
+    "accent"
+   ]
+  },
+  "textStyle": {
+   "enum": [
+    "title",
+    "body",
+    "caption",
+    "mono"
+   ]
+  },
+  "fieldInput": {
+   "enum": [
+    "text",
+    "number",
+    "date",
+    "time"
+   ]
+  },
+  "timelineState": {
+   "enum": [
+    "done",
+    "current",
+    "upcoming",
+    "warn"
+   ]
+  },
+  "chartKind": {
+   "enum": [
+    "bar",
+    "line"
+   ]
+  },
+  "actionKind": {
+   "enum": [
+    "confirm",
+    "choice",
+    "submit",
+    "local",
+    "expand"
+   ],
+   "description": "confirm, choice and submit send an update back; local opens url; expand opens the full view."
+  },
+  "node": {
+   "description": "A layout, display or input component, chosen by `type`.",
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "type": {
+     "enum": [
+      "vstack",
+      "hstack",
+      "section",
+      "divider",
+      "spacer",
+      "text",
+      "kv",
+      "row",
+      "badge",
+      "progress",
+      "button",
+      "field",
+      "choice",
+      "toggle",
+      "header",
+      "stats",
+      "timeline",
+      "chart",
+      "ring",
+      "swatches",
+      "callout",
+      "chips",
+      "checklist",
+      "table",
+      "tabs"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "vstack"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.vstack"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "hstack"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.hstack"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "section"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.section"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "divider"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.divider"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "spacer"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.spacer"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "text"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.text"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "kv"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.kv"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "row"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.row"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "badge"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.badge"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "progress"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.progress"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "button"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.button"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "field"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.field"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "choice"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.choice"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "toggle"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.toggle"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "header"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.header"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "stats"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.stats"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "timeline"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.timeline"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "chart"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.chart"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "ring"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.ring"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "swatches"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.swatches"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "callout"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.callout"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "chips"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.chips"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "checklist"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.checklist"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "table"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.table"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tabs"
+       }
+      }
+     },
+     "then": {
+      "$ref": "#/$defs/node.tabs"
+     }
+    }
+   ]
+  },
+  "action": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "kind": {
+     "$ref": "#/$defs/actionKind"
+    },
+    "destructive": {
+     "type": "boolean"
+    },
+    "value": {
+     "type": "string"
+    },
+    "url": {
+     "type": "string",
+     "description": "For kind local: https, maps or tel."
+    },
+    "icon": {
+     "type": "string",
+     "description": "SF Symbol name."
+    }
+   },
+   "required": [
+    "id",
+    "label",
+    "kind"
+   ],
+   "additionalProperties": false,
+   "description": "A native button. At most three show in the thread; keep labels to one or two words (icons drop when two or more share the bar)."
+  },
+  "result": {
+   "description": "Set by the renderer when an action is taken. Never set by the sender.",
+   "type": "object",
+   "properties": {
+    "actionId": {
+     "type": "string"
+    },
+    "value": {
+     "type": "string"
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "renderer": {
+     "type": "integer"
+    },
+    "at": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "actionId",
+    "renderer",
+    "at"
+   ],
+   "additionalProperties": false
+  },
+  "node.vstack": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "vstack"
+    },
+    "children": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/node"
+     }
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "node.hstack": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "hstack"
+    },
+    "children": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/node"
+     }
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "node.section": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "section"
+    },
+    "title": {
+     "type": "string"
+    },
+    "children": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/node"
+     }
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "node.divider": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "divider"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "node.spacer": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "spacer"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "node.text": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "text"
+    },
+    "text": {
+     "type": "string"
+    },
+    "style": {
+     "$ref": "#/$defs/textStyle"
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "additionalProperties": false
+  },
+  "node.kv": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "kv"
+    },
+    "key": {
+     "type": "string"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "key",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "node.row": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "row"
+    },
+    "title": {
+     "type": "string"
+    },
+    "subtitle": {
+     "type": "string"
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "action": {
+     "type": "string",
+     "description": "Id of a card action; makes the row tappable."
+    }
+   },
+   "required": [
+    "type",
+    "title"
+   ],
+   "additionalProperties": false
+  },
+  "node.badge": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "badge"
+    },
+    "label": {
+     "type": "string"
+    },
+    "tone": {
+     "$ref": "#/$defs/tone"
+    }
+   },
+   "required": [
+    "type",
+    "label"
+   ],
+   "additionalProperties": false
+  },
+  "node.progress": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "progress"
+    },
+    "value": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "description": "A fraction, 0 to 1 (not a percentage)."
+    },
+    "label": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "node.button": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "button"
+    },
+    "action": {
+     "type": "string",
+     "description": "Id of a card action."
+    }
+   },
+   "required": [
+    "type",
+    "action"
+   ],
+   "additionalProperties": false
+  },
+  "node.field": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "field"
+    },
+    "name": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "input": {
+     "$ref": "#/$defs/fieldInput"
+    }
+   },
+   "required": [
+    "type",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "node.choice": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "choice"
+    },
+    "name": {
+     "type": "string"
+    },
+    "options": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1
+    },
+    "multi": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "options"
+   ],
+   "additionalProperties": false
+  },
+  "node.toggle": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "toggle"
+    },
+    "name": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "node.header": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "header"
+    },
+    "icon": {
+     "type": "string",
+     "description": "SF Symbol name."
+    },
+    "title": {
+     "type": "string"
+    },
+    "subtitle": {
+     "type": "string"
+    },
+    "badge": {
+     "type": "object",
+     "properties": {
+      "label": {
+       "type": "string"
+      },
+      "tone": {
+       "$ref": "#/$defs/tone"
+      }
+     },
+     "required": [
+      "label"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "type",
+    "title"
+   ],
+   "additionalProperties": false,
+   "description": "Icon, title, subtitle and an optional badge. As the first node, its badge moves to the card's top strip. Keep the title and subtitle to a few words each and the badge label to one word."
+  },
+  "node.stats": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "stats"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "value": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       },
+       "icon": {
+        "type": "string",
+        "description": "SF Symbol name."
+       },
+       "tone": {
+        "$ref": "#/$defs/tone"
+       }
+      },
+      "required": [
+       "value",
+       "label"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "type",
+    "items"
+   ],
+   "additionalProperties": false,
+   "description": "Two to four number tiles. Keep each value to a few characters (\"70°\", \"$3.2k\"); a long value shrinks to fit its tile."
+  },
+  "node.timeline": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "timeline"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "time": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "subtitle": {
+        "type": "string"
+       },
+       "icon": {
+        "type": "string",
+        "description": "SF Symbol name."
+       },
+       "state": {
+        "$ref": "#/$defs/timelineState"
+       }
+      },
+      "required": [
+       "title"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "type",
+    "items"
+   ],
+   "additionalProperties": false
+  },
+  "node.chart": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "chart"
+    },
+    "kind": {
+     "$ref": "#/$defs/chartKind"
+    },
+    "title": {
+     "type": "string"
+    },
+    "unit": {
+     "type": "string"
+    },
+    "points": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "label": {
+        "type": "string"
+       },
+       "value": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "label",
+       "value"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "highlight": {
+     "type": "string",
+     "description": "Label of a point to emphasize."
+    }
+   },
+   "required": [
+    "type",
+    "points"
+   ],
+   "additionalProperties": false
+  },
+  "node.ring": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "ring"
+    },
+    "value": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "description": "A fraction, 0 to 1 (not a percentage)."
+    },
+    "label": {
+     "type": "string"
+    },
+    "sublabel": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "value",
+    "label"
+   ],
+   "additionalProperties": false
+  },
+  "node.swatches": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "swatches"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "hex": {
+        "type": "string",
+        "pattern": "^#[0-9A-Fa-f]{6}$",
+        "description": "#RRGGBB."
+       },
+       "label": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "hex",
+       "label"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "type",
+    "items"
+   ],
+   "additionalProperties": false
+  },
+  "node.callout": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "callout"
+    },
+    "text": {
+     "type": "string"
+    },
+    "tone": {
+     "$ref": "#/$defs/tone"
+    },
+    "icon": {
+     "type": "string",
+     "description": "SF Symbol name."
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "additionalProperties": false
+  },
+  "node.chips": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "chips"
+    },
+    "name": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "options": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1
+    },
+    "multi": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "options"
+   ],
+   "additionalProperties": false
+  },
+  "node.checklist": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "checklist"
+    },
+    "name": {
+     "type": "string"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       },
+       "checked": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "id",
+       "label"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "items"
+   ],
+   "additionalProperties": false
+  },
+  "node.table": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "table"
+    },
+    "columns": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "rows": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "required": [
+    "type",
+    "columns",
+    "rows"
+   ],
+   "additionalProperties": false
+  },
+  "node.tabs": {
+   "description": "Meant for the expanded view.",
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "tabs"
+    },
+    "tabs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "title": {
+        "type": "string"
+       },
+       "icon": {
+        "type": "string",
+        "description": "SF Symbol name."
+       },
+       "children": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/node"
+        }
+       }
+      },
+      "required": [
+       "title",
+       "children"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "type",
+    "tabs"
+   ],
+   "additionalProperties": false
+  }
+ }
+}

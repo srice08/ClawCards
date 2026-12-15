@@ -1,0 +1,81 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "draft-reply",
+ "summary": "Reply to Dana: revised estimate",
+ "body": [
+  {
+   "type": "header",
+   "icon": "envelope.fill",
+   "title": "Reply to Dana",
+   "subtitle": "Re: revised estimate",
+   "badge": {
+    "label": "Draft",
+    "tone": "accent"
+   }
+  },
+  {
+   "type": "text",
+   "text": "Thanks Dana, $4,200 works for us. Could you start the week of Jan 11? I'll send the deposit once the dates are set."
+  }
+ ],
+ "actions": [
+  {
+   "id": "send",
+   "label": "Send",
+   "kind": "confirm",
+   "icon": "paperplane.fill"
+  },
+  {
+   "id": "edit",
+   "label": "Edit",
+   "kind": "expand"
+  },
+  {
+   "id": "dont",
+   "label": "Discard",
+   "kind": "confirm"
+  },
+  {
+   "id": "revise",
+   "label": "Revise draft",
+   "kind": "submit",
+   "icon": "arrow.uturn.backward"
+  }
+ ],
+ "tint": "#5E5CE6",
+ "footer": "Lobster · Inbox",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "envelope.fill",
+   "title": "Reply to Dana",
+   "subtitle": "Re: revised estimate",
+   "badge": {
+    "label": "Draft",
+    "tone": "accent"
+   }
+  },
+  {
+   "type": "text",
+   "text": "Thanks Dana, $4,200 works for us. Could you start the week of Jan 11? I'll send the deposit once the dates are set."
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "type": "field",
+   "name": "changes",
+   "label": "What should I change?"
+  },
+  {
+   "type": "toggle",
+   "name": "cc_partner",
+   "label": "Cc Jordan"
+  },
+  {
+   "type": "button",
+   "action": "revise"
+  }
+ ]
+}

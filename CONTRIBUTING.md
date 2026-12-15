@@ -15,3 +15,8 @@ Cards stay in people's Messages history, so every version of the app must
 keep drawing every card ever sent. Prefer additive changes (a new optional
 field or component). The frozen wire fixtures must never be edited; a change
 that breaks them is a breaking schema change and needs a new schema version.
+
+## Checks
+
+Install once with `npm ci`, then run every check with `bash scripts/check.sh`
+(Python 3 and Node 24.16+). CI runs the same script on every pull request.

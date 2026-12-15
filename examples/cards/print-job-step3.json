@@ -1,0 +1,94 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "print-job",
+ "summary": "Print: Desk organizer",
+ "body": [
+  {
+   "type": "header",
+   "icon": "printer.fill",
+   "title": "Desk organizer",
+   "subtitle": "Bambu X1C · PLA",
+   "badge": {
+    "label": "Done",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "ring",
+   "value": 1.0,
+   "label": "Done",
+   "sublabel": "3h 06m · 41 g of filament"
+  }
+ ],
+ "actions": [
+  {
+   "id": "details",
+   "label": "Details",
+   "kind": "expand"
+  },
+  {
+   "id": "again",
+   "label": "Print another",
+   "kind": "confirm",
+   "icon": "arrow.clockwise"
+  }
+ ],
+ "tint": "#34C759",
+ "footer": "Lobster · Printing",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "printer.fill",
+   "title": "Desk organizer",
+   "subtitle": "Bambu X1C · PLA",
+   "badge": {
+    "label": "Done",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "ring",
+   "value": 1.0,
+   "label": "Done",
+   "sublabel": "3h 06m · 41 g of filament"
+  },
+  {
+   "type": "swatches",
+   "items": [
+    {
+     "hex": "#2E2E2E",
+     "label": "Charcoal"
+    },
+    {
+     "hex": "#F2C14E",
+     "label": "Mustard"
+    },
+    {
+     "hex": "#3D9970",
+     "label": "Sage"
+    }
+   ]
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "title": "Sliced",
+     "time": "2:02p",
+     "state": "done"
+    },
+    {
+     "title": "Heating",
+     "time": "2:05p",
+     "state": "done"
+    },
+    {
+     "title": "Printed",
+     "time": "5:17p",
+     "state": "done"
+    }
+   ]
+  }
+ ]
+}

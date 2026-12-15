@@ -17,11 +17,12 @@ testing; this repo is where its public parts are moving:
 | Part | Where it will live | State |
 |---|---|---|
 | The card format: JSON Schema, card-writing guide, examples, frozen wire fixtures | this repo | Moving here |
-| An OpenClaw plugin: send and update cards, read taps, teach the agent to write cards | this repo | Planned |
+| An OpenClaw plugin: send and update cards, read taps, teach the agent to write cards | this repo | In progress ([plan](docs/plugin-plan.md)) |
 | The iPhone app that draws cards | App Store | In TestFlight |
 
-Sending a card needs `imsg send-balloon`, which isn't in
-[openclaw/imsg](https://github.com/openclaw/imsg) yet.
+Sending a card needs `imsg send-balloon` from
+[openclaw/imsg](https://github.com/openclaw/imsg) 0.22.0 or later, with its
+private API bridge running (`imsg launch`).
 
 ## How it works
 

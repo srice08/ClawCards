@@ -1,0 +1,49 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "hotel-found",
+ "summary": "Hotel: Casa Lumiar, Lisbon",
+ "body": [
+  {
+   "type": "header",
+   "icon": "bed.double.fill",
+   "title": "Casa Lumiar Hotel",
+   "subtitle": "Lisbon trip · days 1–4",
+   "badge": {
+    "label": "Added",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "kv",
+   "key": "Dates",
+   "value": "Mar 12–16 · 4 nights"
+  },
+  {
+   "type": "kv",
+   "key": "Guests",
+   "value": "2 adults · 1 room"
+  },
+  {
+   "type": "kv",
+   "key": "Confirmation",
+   "value": "CL-58213"
+  },
+  {
+   "type": "text",
+   "text": "Free cancellation until Mar 9",
+   "style": "caption"
+  }
+ ],
+ "actions": [
+  {
+   "id": "manage",
+   "label": "Manage booking",
+   "kind": "local",
+   "url": "https://example.com/bookings/CL-58213",
+   "icon": "pencil"
+  }
+ ],
+ "tint": "#0A84FF",
+ "footer": "Lobster · Travel"
+}

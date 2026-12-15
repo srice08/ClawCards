@@ -1,0 +1,142 @@
+{
+ "v": 2,
+ "minRenderer": 2,
+ "id": "pr-review",
+ "summary": "PR #42 ready: Add trip budget view. Checks passed. Merge?",
+ "body": [
+  {
+   "type": "header",
+   "icon": "arrow.triangle.merge",
+   "title": "Add trip budget view",
+   "subtitle": "family-travel · PR #42",
+   "badge": {
+    "label": "Ready",
+    "tone": "good"
+   }
+  },
+  {
+   "type": "stats",
+   "items": [
+    {
+     "value": "+214",
+     "label": "Added",
+     "tone": "good"
+    },
+    {
+     "value": "−38",
+     "label": "Removed",
+     "tone": "bad"
+    },
+    {
+     "value": "6",
+     "label": "Files",
+     "tone": "neutral"
+    }
+   ]
+  },
+  {
+   "type": "text",
+   "text": "Checks passed · 1 low finding deferred",
+   "style": "caption"
+  }
+ ],
+ "actions": [
+  {
+   "id": "merge",
+   "label": "Merge",
+   "kind": "confirm",
+   "icon": "arrow.triangle.merge"
+  },
+  {
+   "id": "hold",
+   "label": "Hold",
+   "kind": "confirm"
+  },
+  {
+   "id": "details",
+   "label": "Diff",
+   "kind": "expand"
+  }
+ ],
+ "tint": "#8E5CF7",
+ "footer": "Lobster · Coding",
+ "expanded": [
+  {
+   "type": "header",
+   "icon": "arrow.triangle.merge",
+   "title": "Add trip budget view",
+   "subtitle": "PR #42 · 6 files"
+  },
+  {
+   "type": "timeline",
+   "items": [
+    {
+     "title": "Build & unit tests",
+     "time": "4m",
+     "state": "done"
+    },
+    {
+     "title": "UI tests",
+     "time": "9m",
+     "state": "done"
+    },
+    {
+     "title": "Independent review",
+     "subtitle": "1 low finding deferred",
+     "state": "done"
+    },
+    {
+     "title": "TestFlight build",
+     "subtitle": "After merge",
+     "state": "upcoming"
+    }
+   ]
+  },
+  {
+   "type": "table",
+   "columns": [
+    "File",
+    "+",
+    "−"
+   ],
+   "rows": [
+    [
+     "BudgetView.swift",
+     "118",
+     "0"
+    ],
+    [
+     "Trip.swift",
+     "41",
+     "12"
+    ],
+    [
+     "TripStore.swift",
+     "30",
+     "19"
+    ],
+    [
+     "BudgetTests.swift",
+     "22",
+     "0"
+    ],
+    [
+     "project.yml",
+     "2",
+     "1"
+    ],
+    [
+     "README.md",
+     "1",
+     "6"
+    ]
+   ]
+  },
+  {
+   "type": "callout",
+   "text": "Deferred: BudgetView recomputes totals on every render. Fine at this size.",
+   "tone": "neutral",
+   "icon": "info.circle.fill"
+  }
+ ]
+}
