@@ -177,9 +177,10 @@ only), `store.ts` (gateway keyed store), `targets.ts`, `config.ts`.
 **3. Results** — done: `watcher.ts` (poll, claim, deliver), `answers.ts` (the
 trust rules), `chatdb.ts` (read-only `node:sqlite`), `payload.ts` (the
 archived URL in `payload_data`).
-- An accepted answer is claimed and stored with its text before delivery, so
-  a restart can't lose it. If the gateway stopped mid-delivery it's sent
-  again, marked as a possible repeat.
+- An accepted answer is claimed and stored with its text before delivery, and
+  isn't done until the agent's turn ends: the gateway's queue is in memory.
+  If a turn fails or the gateway stops, the agent is told once more, marked as
+  a possible repeat. Two turns is the most one tap can start.
 - The agent's turn uses `createIfMissing`: a card may be answered after its
   session was reset, so the text stands alone.
 - Tap rows have empty text (seen on real taps, ClawCards-iOS

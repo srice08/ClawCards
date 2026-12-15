@@ -4,7 +4,7 @@
 // message that says how to fix it, and fills in defaults.
 
 import { homedir } from "node:os";
-import { parseChatTarget } from "./targets.ts";
+import { normalizeHandle, parseChatTarget } from "./targets.ts";
 
 export const APP_NAME = "ClawCards";
 export const MESSAGES_BUNDLE_ID = "com.quietnebula.clawcards.messages";
@@ -49,6 +49,7 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
   } else {
     for (const r of recipients as string[]) {
       if (!parseChatTarget(r)) problems.push(`${where}.recipients: "${r}" isn't a chat target (a handle, chat_guid:…, chat_identifier:… or chat_id:<number>)`);
+      else if (/^dm:\d+$/.test(parseChatTarget(r)!.key)) problems.push(`${where}.recipients: "${r}" needs its country code (+1…)`);
     }
   }
   const timeout = c.sendTimeoutSeconds ?? 30;
@@ -57,8 +58,10 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
   }
 
   const owners = c.owners ?? [];
-  if (!Array.isArray(owners) || !owners.every((o) => typeof o === "string" && o.trim() && !/[;:]/.test(o))) {
-    problems.push(`${where}.owners must be a list of handles (phone numbers or email addresses)`);
+  // Messages names people by +<country code><number> or email. A number
+  // without the code never matches, and its answers would be dropped.
+  if (!Array.isArray(owners) || !owners.every((o) => typeof o === "string" && /^(\+\d+|[^\s;:]+@[^\s;:]+)$/.test(normalizeHandle(o)))) {
+    problems.push(`${where}.owners must be a list of phone numbers with their country code (+1…) or email addresses`);
   }
   const poll = c.pollSeconds ?? 2;
   if (typeof poll !== "number" || !(poll >= 1 && poll <= 60)) {
@@ -109,7 +112,7 @@ export const configSchema = {
       type: "array",
       items: { type: "string" },
       description:
-        "Handles whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer.",
+        "Phone numbers (with country code, +1…) or email addresses whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer.",
     },
     chatDbPath: { type: "string", description: "Messages' database, read for answers. Default ~/Library/Messages/chat.db." },
     pollSeconds: { type: "number", minimum: 1, maximum: 60, description: "How often to look for answers. Default 2." },

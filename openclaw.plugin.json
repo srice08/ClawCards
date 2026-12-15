@@ -50,7 +50,7 @@
         "items": {
           "type": "string"
         },
-        "description": "Handles whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer."
+        "description": "Phone numbers (with country code, +1…) or email addresses whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer."
       },
       "chatDbPath": {
         "type": "string",

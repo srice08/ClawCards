@@ -11,6 +11,8 @@ import { MAX_PAYLOAD, payloadUrl } from "./payload.ts";
 export interface AnswerSource {
   /** The newest row id, where a first run starts. */
   latest(): number;
+  /** The newest row from before a time (seconds since 1970), or 0. */
+  before(seconds: number): number;
   /** Rows after `rowid`, oldest first. */
   after(rowid: number, limit: number): TapRow[];
   close(): void;
@@ -21,7 +23,8 @@ const QUERY = `
          COALESCE(m.associated_message_guid, '') AS target,
          COALESCE(h.id, '') AS sender, c.ROWID AS chatRowid, COALESCE(c.guid, '') AS chatGuid,
          CASE WHEN m.date > 100000000000 THEN m.date / 1000000000 ELSE m.date END + 978307200 AS sentAt,
-         CASE WHEN length(m.payload_data) <= ${MAX_PAYLOAD} THEN m.payload_data END AS payload
+         CASE WHEN length(m.payload_data) <= ${MAX_PAYLOAD} THEN m.payload_data END AS payload,
+         m.payload_data IS NULL AS empty
   FROM message m
   LEFT JOIN handle h ON h.ROWID = m.handle_id
   LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -48,8 +51,11 @@ export async function openChatDb(path: string, balloonId: string): Promise<Answe
   try {
     const query = db.prepare(QUERY);
     const max = db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS latest FROM message");
+    // Dates are nanoseconds since 2001, beyond a JS integer: compare in SQL.
+    const before = db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS latest FROM message WHERE date < (CAST(? AS INTEGER) - 978307200) * 1000000000");
     return {
       latest: () => Number(max.get()!.latest),
+      before: (seconds) => Number(before.get(Math.floor(seconds))!.latest),
       after: (rowid, limit) =>
         // One at a time, so a batch of large payloads is never all in memory.
         Array.from(query.iterate(balloonId, rowid, limit), (r) => {
@@ -63,6 +69,7 @@ export async function openChatDb(path: string, balloonId: string): Promise<Answe
             chatGuid: String(r.chatGuid),
             sentAt: Number(r.sentAt),
             card: payloadCard(r.payload),
+            ...(r.empty ? { empty: true } : {}),
           };
         }),
       close: () => db.close(),

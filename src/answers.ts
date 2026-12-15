@@ -23,8 +23,10 @@ export type TapRow = {
   chatGuid: string;
   /** Seconds since 1970. */
   sentAt: number;
-  /** Decoded from payload_data; null when there's no readable card yet. */
+  /** Decoded from payload_data; null when it has no card we can read. */
   card: Record<string, unknown> | null;
+  /** payload_data isn't there (yet). */
+  empty?: boolean;
 };
 
 type Json = Record<string, unknown>;
@@ -96,9 +98,10 @@ export type Answer = {
 export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
   const ignore = (reason: string): Verdict => ({ kind: "ignore", reason });
   const hold = (reason: string): Verdict => ({ kind: "hold", reason });
-  if (!row.card) return hold("no readable card in it");
+  if (!row.card) return row.empty ? hold("no payload yet") : ignore("no readable card in it");
+  // Sends are recorded before imsg runs, so this is never just early.
+  if (!record) return ignore("no card with that id was sent");
   if (!row.chatGuid) return hold("not in a chat yet");
-  if (!record) return hold("no card with that id was sent");
   if (record.status === "sending") return hold("the card's send isn't confirmed");
   if (record.status === "unknown") return ignore("the card's send never confirmed");
 
@@ -148,10 +151,12 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
 /** An accepted answer on its way to the agent; kept until it's delivered. */
 export type Delivery = {
   tapGuid: string;
-  status: "pending" | "delivered" | "failed";
+  /** "accepted": the gateway has it, and its turn hasn't ended. */
+  status: "pending" | "accepted" | "delivered" | "failed";
+  /** Tries the gateway refused. */
   attempts: number;
-  /** The agent may already have seen it: a turn for it started and failed. */
-  repeat?: true;
+  /** Times the gateway accepted it: turns the agent may have seen it in. */
+  turns: number;
   text: string;
   agentId: string;
   sessionKey: string;

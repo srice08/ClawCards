@@ -150,6 +150,9 @@ describe("config", () => {
     assert.equal(bad.problems.length, 3);
     const badAnswers = parseConfig({ teamId: TEAM, owners: ["iMessage;-;+15550000001"], pollSeconds: 0 });
     assert.ok(!badAnswers.ok && badAnswers.problems.length === 2);
+    const noCountry = parseConfig({ teamId: TEAM, owners: ["(555) 000-0001"], recipients: ["5550000002"] });
+    assert.ok(!noCountry.ok && noCountry.problems.length === 2 && noCountry.problems.every((p) => /country code/.test(p)));
+    assert.ok(parseConfig({ teamId: TEAM, owners: ["+1 (555) 000-0001", "Pat@Example.com"] }).ok);
     const badRecipient = parseConfig({ teamId: TEAM, recipients: ["+15550000001", "chat_id:abc"] });
     assert.ok(!badRecipient.ok && /"chat_id:abc" isn't a chat target/.test(badRecipient.problems[0]!));
     const wrongBalloon = parseConfig({ balloonId: "com.example:thing" });

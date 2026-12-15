@@ -94,7 +94,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const chat = chatDb();
   const events: Event[] = [];
   const logs: string[] = [];
-  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
+  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settles: true, outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
   const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>() };
   const log = (m: string) => void logs.push(m);
   const inFlight = new Map<string, Promise<void>>();
@@ -108,7 +108,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
         events.push({ text, options });
         return {
           accepted: control.hang ? new Promise((r) => (control.release = r)) : Promise.resolve(control.accept(events.length)),
-          settled: Promise.resolve({ status: control.outcome }),
+          settled: control.settles ? Promise.resolve({ status: control.outcome }) : new Promise(() => {}),
         };
       },
     },
@@ -190,7 +190,9 @@ describe("which answers count", () => {
     assert.match(reason(row({ answersGuid: "OTHER" })), /didn't send/);
     assert.match(reason(row({ answersGuid: "" }), record({ guid: "" })), /didn't send/);
     assert.match(reason(row(), record({ status: "sending" })), /^hold/);
-    assert.match(judge(row(), undefined, []).kind, /hold/);
+    assert.equal(judge(row(), undefined, []).kind, "ignore");
+    assert.equal(judge(row({ card: null }), record(), []).kind, "ignore");
+    assert.equal(judge(row({ card: null, empty: true }), record(), []).kind, "hold");
   });
 
   test("in a group, only from an owner", () => {
@@ -251,7 +253,7 @@ describe("watcher", () => {
   });
 
   test("ignores rows that aren't answers to us, and old ones on a first run", async () => {
-    const s = setup();
+    const s = setup([record({ sentAt: (T0 + 3600) * 1000 })]);
     const url = answered(card(), { actionId: "yes" });
     s.chat.tap({ url });
     await s.tick(); // first run starts at the end
@@ -291,7 +293,7 @@ describe("watcher", () => {
   });
 
   test("waits for a send that's still being recorded, without blocking later taps", async () => {
-    const s = setup([record({ cardId: "other", guid: "CARD-2", versions: [cardVersion(card({ id: "other" }), 0)] })]);
+    const s = setup([record({ status: "sending", guid: "" }), record({ cardId: "other", guid: "CARD-2", versions: [cardVersion(card({ id: "other" }), 0)] })]);
     await s.tick();
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     s.chat.tap({ answers: "CARD-2", url: answered(card({ id: "other" }), { actionId: "no" }) });
@@ -306,7 +308,8 @@ describe("watcher", () => {
   test("gives up on a row nothing ever explains, logging it once", async () => {
     const s = setup([]);
     await s.tick();
-    const { rowid } = s.chat.tap({ payload: Buffer.from("junk") });
+    const { rowid } = s.chat.tap({ payload: null });
+    await s.stores.cards.register("dinner", record());
     s.chat.tap({ answers: "X", url: answered(card(), { actionId: "yes" }), chat: null });
     for (const t of [0, HOLD_MS - 1, HOLD_MS, HOLD_MS + 1]) {
       s.control.now = t;
@@ -434,11 +437,75 @@ describe("watcher", () => {
     }
   });
 
+  test("starts at most two turns for one tap, also across restarts", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.outcome = "failed";
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    for (let i = 0; i < 8; i++) {
+      s.control.now += 10 * 60_000;
+      await s.tick();
+    }
+    assert.equal(s.events.length, 2);
+    assert.ok(s.logs.some((l) => /gave up/.test(l)));
+
+    const c = setup(); // each turn takes the gateway down with it
+    await c.tick();
+    c.control.settles = false;
+    c.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    for (let i = 0; i < 4; i++) {
+      await c.tick();
+      c.restart();
+    }
+    assert.equal(c.events.length, 2);
+    assert.match(c.events[1]!.text, /may be a repeat/);
+  });
+
+  test("counts taps made before chat.db could first be read", async () => {
+    const s = setup([record({ sentAt: T0 * 1000 })]);
+    s.chat.tap({ url: answered(card(), { actionId: "no" }), at: T0 - 3600 });
+    s.control.openError = "unable to open database file";
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }), at: T0 + 5 });
+    s.control.openError = "";
+    await s.tick();
+    assert.deepEqual(s.events.map((e) => factsOf(e).action.id), ["yes"]);
+  });
+
+  test("reads past any number of waiting rows", async () => {
+    const s = setup();
+    await s.tick();
+    s.chat.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 450)
+      INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, balloon_bundle_id, handle_id)
+      SELECT 'JUNK-' || i, 0, 0, 'X', 2, '${BALLOON}', 2 FROM n`);
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+  });
+
+  test("the read position follows ordinary messages, a minute behind", async () => {
+    const s = setup();
+    await s.tick();
+    const { lastInsertRowid } = s.chat.db.prepare("INSERT INTO message (guid, is_from_me) VALUES ('HI', 0)").run();
+    const at = async (t: number) => {
+      s.control.now = t;
+      await s.tick();
+      return (await s.stores.position.lookup("chat.db"))!.rowid;
+    };
+    assert.equal(await at(HOLD_MS), 100);
+    // A card row filled in after it was inserted is still seen.
+    const tap = s.chat.tap({ url: answered(card(), { actionId: "yes" }), balloon: "later" });
+    assert.equal(await at(HOLD_MS * 2), Number(lastInsertRowid));
+    s.chat.db.prepare("UPDATE message SET balloon_bundle_id = ? WHERE ROWID = ?").run(BALLOON, tap.rowid);
+    await at(HOLD_MS * 2 + 1);
+    assert.equal(s.events.length, 1);
+  });
+
   test("says it may be a repeat when an accepted delivery couldn't be recorded", async () => {
     const s = setup();
     await s.tick();
     const register = s.stores.deliveries.register;
-    s.stores.deliveries.register = (k, v) => (v.status === "delivered" ? Promise.reject(new Error("locked")) : register(k, v));
+    s.stores.deliveries.register = (k, v) => (v.status === "accepted" ? Promise.reject(new Error("locked")) : register(k, v));
     s.restart();
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     await s.tick();
@@ -470,7 +537,7 @@ describe("watcher", () => {
       await f.tick();
     }
     assert.equal(f.events.length, 10);
-    assert.ok(f.logs.some((l) => /gave up .* 10 tries: gone/.test(l)));
+    assert.ok(f.logs.some((l) => /gave up .*10 refused.*gone/.test(l)));
   });
 
   test("an unreadable chat.db is reported once and recovers", async () => {
