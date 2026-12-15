@@ -116,7 +116,10 @@ def schema_errors(value, schema, root=None, path="card"):
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{path}: must not be empty")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        # JSON Schema patterns follow JavaScript: `$` is the very end, while
+        # Python's also matches before a final newline ("#12AB34\n").
+        match = re.search(schema["pattern"], value) if "pattern" in schema else True
+        if "pattern" in schema and (not match or schema["pattern"].endswith("$") and match.end() != len(value)):
             errors.append(f"{path}: {show(value)} does not match {schema['pattern']}")
     if _TYPES["number"](value):
         if "minimum" in schema and value < schema["minimum"]:
@@ -194,11 +197,23 @@ def card_url(card):
     return url
 
 
+# Decoding reads answers other people send, so it has hard caps: an answer is
+# the sent card plus a `result`, so allow some room, but never let a small
+# compressed payload expand without bound.
+MAX_DECODE_URL = 4 * MAX_URL
+MAX_DECODE_JSON = 2 * MAX_CARD_JSON
+
+
 def decode_card_url(url):
     if not url:
         return None
+    if len(url) > MAX_DECODE_URL:
+        raise ValueError(f"card URL is {len(url)} bytes; decoding stops at {MAX_DECODE_URL}")
     if url.startswith(DEFLATE):
-        raw = zlib.decompress(base64.b64decode(url[len(DEFLATE):].split("?")[0]), -15)
+        d = zlib.decompressobj(-15)
+        raw = d.decompress(base64.b64decode(url[len(DEFLATE):].split("?")[0]), MAX_DECODE_JSON)
+        if d.unconsumed_tail:  # stopped at the cap with input left over
+            raise ValueError(f"card JSON inflates past {MAX_DECODE_JSON} bytes; refused")
     elif url.startswith(PLAIN):
         raw = base64.b64decode(url[len(PLAIN):].split("?")[0])
     else:

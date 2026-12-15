@@ -35,6 +35,19 @@ export function pyShow(x: unknown): string {
   return JSON.stringify(x);
 }
 
+/** Python's == on JSON values: structural, key order ignored. */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
+  }
+  if (isObject(a) || isObject(b)) {
+    if (!isObject(a) || !isObject(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]));
+  }
+  return a === b;
+}
+
 /** First `n` code points, as Python slices strings. */
 const head = (s: string, n: number) => Array.from(s).slice(0, n).join("");
 
@@ -59,7 +72,7 @@ export function schemaErrors(value: unknown, schema: Schema, root: Schema = sche
     if (!check) throw new Error(`schema uses unsupported type ${type}`);
     if (!check(value)) return [`${path}: expected ${type}, got ${head(pyShow(value), 40)}`];
   }
-  if ("const" in schema && pyShow(value) !== pyShow(schema.const)) {
+  if ("const" in schema && !deepEqual(value, schema.const)) {
     return [`${path}: must be ${pyShow(schema.const)}, got ${pyShow(value)}`];
   }
   if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {

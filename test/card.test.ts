@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { deflateRawSync } from "node:zlib";
 import {
   canonicalJson, cardErrors, CardError, cardUrl, COMPRESS_ABOVE, decodeCardUrl, DEFLATE,
-  MAX_CARD_JSON, MAX_URL, PLAIN, renderer,
+  MAX_CARD_JSON, MAX_DECODE_JSON, MAX_DECODE_URL, MAX_URL, PLAIN, renderer,
 } from "../src/card.ts";
 
 const root = new URL("../", import.meta.url);
@@ -23,36 +24,58 @@ const goldens = readdirSync(new URL(GOLDEN, root))
   .sort()
   .map((f) => ({ name: f, url: read(GOLDEN + f).trim() }));
 
-/** Run the Python reference on many cards at once: [{errors, json}] per card. */
-function python(cards: unknown[]): { errors: string[]; json: string | null }[] {
+type PyItem = { card: unknown } | { url: string } | { value: unknown };
+type PyOut = { errors?: string[]; json?: string | null; json_int?: string | null; error?: string };
+
+/**
+ * Run the Python reference (examples/cardlib.py) on many items at once.
+ * `card`: its validation errors, and its wire JSON when valid. `url`: the
+ * card it decodes to. `value`: just the wire JSON. `json_int` is the wire
+ * JSON with whole-number floats written as ints, which is what JavaScript
+ * can produce (see pyNumber in src/card.ts).
+ */
+function python(items: PyItem[]): PyOut[] {
   const script = String.raw`
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import cardlib
+
+def ints(x):
+    if isinstance(x, float) and x.is_integer(): return int(x)
+    if isinstance(x, list): return [ints(v) for v in x]
+    if isinstance(x, dict): return {k: ints(v) for k, v in x.items()}
+    return x
+
+dumps = lambda x: json.dumps(x, separators=(",", ":"), sort_keys=True)
 out = []
-for card in json.load(sys.stdin):
-    if not isinstance(card, dict):
-        out.append({"errors": ["card: expected a JSON object"], "json": None}); continue
+for item in json.load(sys.stdin):
     try:
-        schema = cardlib.load_schema(card.get("v"))
-    except (ValueError, TypeError) as e:
-        out.append({"errors": ["card.v: " + str(e)], "json": None}); continue
-    errors = cardlib.schema_errors(card, schema) or cardlib.rule_errors(card)
-    out.append({"errors": errors,
-                "json": json.dumps(card, separators=(",", ":"), sort_keys=True)})
+        if "url" in item:
+            card = cardlib.decode_card_url(item["url"])
+            out.append({"json": dumps(card), "json_int": dumps(ints(card))}); continue
+        if "value" in item:
+            out.append({"json": dumps(item["value"]), "json_int": dumps(ints(item["value"]))}); continue
+        card = item["card"]
+        if not isinstance(card, dict):
+            out.append({"errors": ["card: expected a JSON object"], "json": None}); continue
+        try:
+            schema = cardlib.load_schema(card.get("v"))
+        except (ValueError, TypeError) as e:
+            out.append({"errors": ["card.v: " + str(e)], "json": None}); continue
+        errors = cardlib.schema_errors(card, schema) or cardlib.rule_errors(card)
+        out.append({"errors": errors, "json": dumps(card), "json_int": dumps(ints(card))})
+    except Exception as e:
+        out.append({"error": f"{type(e).__name__}: {e}"})
 print(json.dumps(out))
 `;
   const examples = new URL("examples/", root).pathname;
   const stdout = execFileSync("python3", ["-I", "-c", script, examples], {
-    input: JSON.stringify(cards),
+    input: JSON.stringify(items),
     env: { ...process.env, CLAWCARDS_BALLOON: "" },
     maxBuffer: 64 * 1024 * 1024,
   });
   return JSON.parse(stdout.toString());
 }
-
-/** Python writes a whole-number float as 1.0; JavaScript can't (see canonicalJson). */
-const sameNumbers = (json: string) => json.replace(/(?<=[:,[]-?\d+)\.0(?=[,\]}])/g, "");
 
 describe("limits", () => {
   test("match cardlib.py", () => {
@@ -65,6 +88,9 @@ describe("limits", () => {
     assert.equal(MAX_CARD_JSON, constant("MAX_CARD_JSON"));
     assert.equal(MAX_URL, constant("MAX_URL"));
     assert.equal(COMPRESS_ABOVE, constant("COMPRESS_ABOVE"));
+    assert.ok(py.includes("MAX_DECODE_URL = 4 * MAX_URL") && py.includes("MAX_DECODE_JSON = 2 * MAX_CARD_JSON"));
+    assert.equal(MAX_DECODE_URL, 4 * MAX_URL);
+    assert.equal(MAX_DECODE_JSON, 2 * MAX_CARD_JSON);
     assert.ok(py.includes(`PLAIN = "${PLAIN}"`) && py.includes(`DEFLATE = "${DEFLATE}"`));
   });
 
@@ -92,14 +118,11 @@ describe("golden wire fixtures", () => {
     if (sent) {
       // Cards this sender produced: packing again must give the same bytes.
       test(`${name} packs to the same bytes`, () => {
-        const again = cardUrl(card);
-        const text = (u: string) => Buffer.from(u.slice(PLAIN.length), "base64").toString("utf8");
-        if (url.startsWith(PLAIN) && sameNumbers(text(url)) !== text(url)) {
-          // Python wrote a whole-number float (1.0): only that may differ.
-          assert.equal(text(again), sameNumbers(text(url)));
-        } else {
-          assert.equal(again, url);
-        }
+        const [ref] = python([{ url }]);
+        assert.equal(canonicalJson(card), ref!.json_int);
+        // Byte for byte, unless Python wrote a whole-number float (1.0),
+        // which JavaScript can't; then only that may differ (checked above).
+        if (ref!.json === ref!.json_int) assert.equal(cardUrl(card), url);
       });
     } else {
       test(`${name} matches its schema`, () => {
@@ -164,6 +187,7 @@ describe("the same verdict as cardlib.py", () => {
       yield typo;
     }
     yield { ...clone(), tint: "#12345G" };
+    yield { ...clone(), tint: "#12AB34\n" };
     yield { ...clone(), v: 9 };
     yield { ...clone(), v: "2" };
     yield { ...clone(), result: { actionId: "x" } };
@@ -178,18 +202,60 @@ describe("the same verdict as cardlib.py", () => {
   test("on hundreds of broken cards", () => {
     const cases = exampleCards.flatMap(({ card }) => [...mutations(card)]);
     assert.ok(cases.length > 500, `only ${cases.length} cases`);
-    const reference = python(cases);
+    const reference = python(cases.map((card) => ({ card })));
     let compared = 0;
     cases.forEach((card, i) => {
       const ours = cardErrors(card);
       const theirs = reference[i]!;
       assert.deepEqual(ours, theirs.errors, `case ${i}: ${JSON.stringify(card).slice(0, 200)}`);
-      if (ours.length === 0 && theirs.json !== null) {
-        assert.equal(canonicalJson(card), sameNumbers(theirs.json), `case ${i} serializes differently`);
+      if (ours.length === 0) {
+        assert.equal(canonicalJson(card), theirs.json_int, `case ${i} serializes differently`);
       }
       compared++;
     });
     assert.equal(compared, cases.length);
+  });
+});
+
+describe("serialization matches Python's json.dumps", () => {
+  test("on keys and numbers JavaScript orders or formats its own way", () => {
+    const values: unknown[] = [
+      { "10": "a", "9": "b", "b": 1, "a": 2, "é": 3, "z": 4, "🦞": 5, "\uff5e": 6 },
+      [1e-7, 1.5e-5, 0.0001, 0.00012, 1e16, 1.5e16, 1e21, 123456789.125, -2.5e-9, 0.1, 1 / 3, 1e300],
+      [0, -0, 7, -7, 2 ** 53 - 1, 1e20],
+      ["tab\t", "nl\n", "del\u007f", "nul\u0000", "quote\"", "back\\", "astral 🦞", "lone \ud800"],
+      { nested: { "2": [true, false, null], "1": {} } },
+    ];
+    const ref = python(values.map((value) => ({ value })));
+    values.forEach((v, i) => assert.equal(canonicalJson(v), ref[i]!.json_int, JSON.stringify(v)));
+  });
+
+  test("NaN and Infinity are refused, not written as null", () => {
+    assert.throws(() => canonicalJson({ x: Number.NaN }), CardError);
+    assert.throws(() => canonicalJson([Infinity]), CardError);
+  });
+});
+
+describe("decoding untrusted URLs", () => {
+  const bomb = (bytes: number) => DEFLATE + deflateRawSync(Buffer.alloc(bytes, 32)).toString("base64");
+
+  test("a payload that inflates past the cap is refused, here and in Python", () => {
+    const url = bomb(MAX_DECODE_JSON + 1);
+    assert.ok(url.length < MAX_DECODE_URL, "the bomb itself is small");
+    assert.throws(() => decodeCardUrl(url), /inflates past/);
+    assert.match(python([{ url }])[0]!.error!, /ValueError: card JSON inflates past/);
+  });
+
+  test("an oversized URL is refused before decoding", () => {
+    const url = PLAIN + "A".repeat(MAX_DECODE_URL);
+    assert.throws(() => decodeCardUrl(url), /decoding stops at/);
+    assert.match(python([{ url }])[0]!.error!, /decoding stops at/);
+  });
+
+  test("an answered card a little over the send cap still decodes", () => {
+    const text = "x".repeat(MAX_CARD_JSON + 1000);
+    const url = DEFLATE + deflateRawSync(Buffer.from(JSON.stringify({ v: 2, text }))).toString("base64");
+    assert.equal(decodeCardUrl(url)!.text, text);
   });
 });
 

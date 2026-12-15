@@ -41,7 +41,9 @@ export class CardError extends Error {
 
 // Python's str() and repr() of a JSON value, so a bad `v` reads the same
 // either side. Like cardlib, the file is found by str(v): "2" finds v2 and
-// then fails the schema's `const`.
+// then fails the schema's `const`. Exact for the `v`s an agent plausibly
+// sends (missing, null, integers, simple strings, booleans); objects and
+// strings with quotes are shown in JSON form, not Python's.
 const pyStr = (x: unknown): string =>
   x === undefined || x === null ? "None" : typeof x === "boolean" ? (x ? "True" : "False") : typeof x === "string" ? x : pyShow(x);
 const pyRepr = (x: unknown): string => (typeof x === "string" ? `'${x}'` : pyStr(x));
@@ -51,11 +53,15 @@ export function loadSchema(v: unknown): Schema {
   const file = `card.v${pyStr(v)}.schema.json`;
   let schema = schemas.get(file);
   if (!schema) {
+    const missing = () => new CardError(`no schema for card v${pyRepr(v)} (${file})`);
+    if (!/^card\.v\w+\.schema\.json$/.test(file)) throw missing();
     try {
-      if (!/^card\.v\w+\.schema\.json$/.test(file)) throw new Error("not a schema name");
       schema = readJson(`schema/${file}`) as Schema;
-    } catch {
-      throw new CardError(`no schema for card v${pyRepr(v)} (${file})`);
+    } catch (e) {
+      // Only a missing file means an unknown version; anything else is a
+      // packaging bug and should say so.
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") throw missing();
+      throw new Error(`can't load schema/${file}: ${(e as Error).message}`, { cause: e });
     }
     schemas.set(file, schema);
   }
@@ -124,34 +130,59 @@ export function validateCard(card: unknown): asserts card is Card {
   }
 }
 
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (isNode(value)) {
-    // Python sorts keys by code point; compare that way, not by UTF-16 unit.
-    const keys = Object.keys(value).sort((a, b) => {
-      const x = Array.from(a, (c) => c.codePointAt(0)!);
-      const y = Array.from(b, (c) => c.codePointAt(0)!);
-      for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
-      return x.length - y.length;
-    });
-    return Object.fromEntries(keys.map((k) => [k, sortKeys(value[k])]));
+/** Python's order for sort_keys: by code point, not by UTF-16 unit. */
+function byCodePoint(a: string, b: string): number {
+  const x = Array.from(a, (c) => c.codePointAt(0)!);
+  const y = Array.from(b, (c) => c.codePointAt(0)!);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return x.length - y.length;
+}
+
+/** A JSON string, escaped as Python's ensure_ascii: \uXXXX outside printable ASCII. */
+const pyString = (s: string) =>
+  JSON.stringify(s).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/**
+ * A number as Python's json.dumps writes it. Every whole number is written
+ * as an int (JSON can't tell 1 from 1.0 once parsed, so Python's 1.0 becomes
+ * 1 and its 1e+16 becomes 10000000000000000; the app decodes both to the
+ * same Double). Fractions use Python's float
+ * repr: the shortest round-tripping digits, in exponent form below 1e-4 or
+ * from 1e16 up, with a signed two-digit exponent (1e-07, 1.5e+16).
+ */
+function pyNumber(x: number): string {
+  if (!Number.isFinite(x)) throw new CardError(`card: ${x} is not a JSON number`);
+  if (Number.isInteger(x)) return BigInt(x).toString(); // exact digits, never 1e+21; -0 is 0
+  const [mantissa, exp] = x.toExponential().split("e") as [string, string];
+  const e = Number(exp);
+  if (e < -4 || e >= 16) {
+    return `${mantissa}e${e < 0 ? "-" : "+"}${String(Math.abs(e)).padStart(2, "0")}`;
   }
-  return value;
+  return String(x); // JavaScript's positional form matches Python's in this range
+}
+
+function pyJson(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "string") return pyString(value);
+  if (typeof value === "number") return pyNumber(value);
+  if (typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return `[${value.map(pyJson).join(",")}]`;
+  if (isNode(value)) {
+    // Written straight from the sorted keys: rebuilding an object would put
+    // integer-like keys ("9", "10") first in numeric order, whatever we sorted.
+    return `{${Object.keys(value).sort(byCodePoint).map((k) => `${pyString(k)}:${pyJson(value[k])}`).join(",")}}`;
+  }
+  throw new CardError(`card: ${typeof value} is not a JSON value`);
 }
 
 /**
  * The card's wire JSON, as Python's json.dumps(card, separators=(",", ":"),
- * sort_keys=True): sorted keys, no spaces, and everything outside printable
- * ASCII escaped as \uXXXX (astral characters as surrogate pairs).
- *
- * One known difference: JavaScript has no 1.0, so a whole-number float is
- * written 1 where Python writes 1.0. The app decodes both to the same Double.
+ * sort_keys=True): sorted keys, no spaces, everything outside printable ASCII
+ * escaped as \uXXXX (astral characters as surrogate pairs), numbers as
+ * pyNumber describes.
  */
 export function canonicalJson(card: unknown): string {
-  return JSON.stringify(sortKeys(card)).replace(
-    /[\u007f-￿]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
+  return pyJson(card);
 }
 
 /**
@@ -174,12 +205,34 @@ export function cardUrl(card: unknown): string {
   return url;
 }
 
-/** The card in a card URL, or null when it isn't one. Throws on a corrupt payload. */
+// Decoding reads URLs other people send (answers, read from chat.db), so it
+// has hard caps. An answer is the sent card plus a `result`, so it may run a
+// little over what the sender allows; these leave room without letting a
+// small compressed payload expand into gigabytes.
+export const MAX_DECODE_URL = 4 * MAX_URL;
+export const MAX_DECODE_JSON = 2 * MAX_CARD_JSON;
+
+/**
+ * The card in a card URL, or null when it isn't one. Throws on a corrupt
+ * payload, or one over MAX_DECODE_URL / MAX_DECODE_JSON.
+ */
 export function decodeCardUrl(url: string | null | undefined): Record<string, unknown> | null {
   if (!url) return null;
+  if (url.length > MAX_DECODE_URL) {
+    throw new CardError(`card URL is ${url.length} bytes; decoding stops at ${MAX_DECODE_URL}`);
+  }
   let raw: Buffer;
   if (url.startsWith(DEFLATE)) {
-    raw = inflateRawSync(Buffer.from(url.slice(DEFLATE.length).split("?")[0]!, "base64"));
+    try {
+      raw = inflateRawSync(Buffer.from(url.slice(DEFLATE.length).split("?")[0]!, "base64"), {
+        maxOutputLength: MAX_DECODE_JSON,
+      });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") {
+        throw new CardError(`card JSON inflates past ${MAX_DECODE_JSON} bytes; refused`);
+      }
+      throw e;
+    }
   } else if (url.startsWith(PLAIN)) {
     raw = Buffer.from(url.slice(PLAIN.length).split("?")[0]!, "base64");
   } else {
