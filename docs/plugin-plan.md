@@ -108,6 +108,10 @@ no-OpenClaw path.
   aren't the contract: they match on macOS but not on CI's Node 24 for Linux
   x64 (a different zlib build), and any valid DEFLATE stream decodes the
   same. The tests check that each side decodes what the other compresses.
+  One consequence: a card whose compressed URL is within a few dozen bytes
+  of the 7 KiB cap may pack on one machine and be refused on another. The
+  skill should tell agents to leave headroom; a margin on the cap is a
+  possible later fix.
 - Limits come from `renderer.json` and the same constants as `cardlib.py`;
   a test fails if they drift.
 - `scripts/check-guide.py` grows a check that every JSON block in
