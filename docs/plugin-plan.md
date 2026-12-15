@@ -101,11 +101,13 @@ no-OpenClaw path.
 
 ## The contract stays single-sourced
 
-- The TS packer must reproduce `examples/tests/fixtures/golden/v2/*.url`
-  byte for byte. Those fixtures are frozen (CONTRIBUTING), so they become the
-  cross-language test: Python, TS and the Swift app agree on the wire.
-  (Check whether zlib output is stable across Node/Python first; if not,
-  compare decoded JSON for the deflate cases and bytes for plain ones.)
+- The TS packer must reproduce `examples/tests/fixtures/golden/v2/*.url`:
+  plain URLs byte for byte, compressed ones as the same JSON inside. Those
+  fixtures are frozen (CONTRIBUTING), so they become the cross-language
+  test: Python, TS and the Swift app agree on the wire. Compressed bytes
+  aren't the contract: they match on macOS but not on CI's Node 24 for Linux
+  x64 (a different zlib build), and any valid DEFLATE stream decodes the
+  same. The tests check that each side decodes what the other compresses.
 - Limits come from `renderer.json` and the same constants as `cardlib.py`;
   a test fails if they drift.
 - `scripts/check-guide.py` grows a check that every JSON block in
