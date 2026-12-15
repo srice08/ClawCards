@@ -58,7 +58,7 @@ else
         logger: { info() {}, warn() {}, error() {} },
         registerService() {}, on() {},
         registerTool(f) { tools = f({}).map((t) => t.name); },
-        runtime: { state: { openKeyedStoreV2() { throw new Error("unused"); } } } });
+        runtime: { state: { openKeyedStoreV2() { throw new Error("unused"); } }, system: { enqueueSessionEvent() {} } } });
       const card = await import("./dist/card.js");
       card.cardUrl({ v: 2, minRenderer: 2, id: "x", summary: "s", body: [{ type: "text", text: "hi" }], actions: [] });
       console.log(tools.join(","));' 2>&1)

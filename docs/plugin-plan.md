@@ -186,7 +186,10 @@ archived URL in `payload_data`).
   real tap, lobster-config 2026-12-04). OpenClaw drops only empty messages,
   so a `before_dispatch` hook ends the others before they start a turn about
   nothing. Only taps on cards this plugin sent.
-- Every SDK call used exists in OpenClaw 2026.11.11, the declared floor.
+- **Older gateways, from 2026.10.4** (`legacy.ts`): before
+  `enqueueSessionEvent`, an answer is queued with `enqueueSystemEvent` and
+  woken with `requestHeartbeat`, as OpenClaw's Slack buttons did. No receipt
+  there, so a turn that fails isn't retried. Delete it when the floor moves.
 - Limits: the gateway must run on the Mac with Messages, with Full Disk
   Access.
 - **Whose Apple ID:** OpenClaw suggests a dedicated one for the Mac but

@@ -4,6 +4,7 @@
 
 import { configSchema, parseConfig } from "./config.ts";
 import type { KeyedStore, PluginApi } from "./host.ts";
+import { openStore, sessionEvents } from "./legacy.ts";
 import type { Delivery } from "./answers.ts";
 import { openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
@@ -28,7 +29,7 @@ const plugin = {
     }
     // Opened on first use: register stays synchronous and cheap.
     let store: KeyedStore<SentCard> | undefined;
-    const cards = () => (store ??= api.runtime.state.openKeyedStoreV2<SentCard>(STORE));
+    const cards = () => (store ??= openStore<SentCard>(api.runtime.state, STORE));
     let imsg: Imsg | undefined;
     api.registerTool(
       createToolFactory({
@@ -46,6 +47,11 @@ const plugin = {
 
     if (!parsed.ok) return;
     const { config } = parsed;
+    const events = sessionEvents(api.runtime.system);
+    if (!events) {
+      api.logger.error("clawcards: this OpenClaw version can't wake an agent from a plugin, so answers to cards won't be read; use 2026.10.4 or later");
+      return;
+    }
     let watcher: ReturnType<typeof createWatcher> | undefined;
     api.registerService({
       id: "clawcards-answers",
@@ -54,10 +60,10 @@ const plugin = {
         watcher = createWatcher({
           open: () => openChatDb(config.chatDbPath, config.balloonId),
           cards: cards(),
-          deliveries: api.runtime.state.openKeyedStoreV2<Delivery>(DELIVERIES),
-          position: api.runtime.state.openKeyedStoreV2<{ rowid: number }>(POSITION),
-          taps: api.runtime.state.openKeyedStoreV2<{ claim: string }>(TAPS),
-          events: api.runtime.system,
+          deliveries: openStore<Delivery>(api.runtime.state, DELIVERIES),
+          position: openStore<{ rowid: number }>(api.runtime.state, POSITION),
+          taps: openStore<{ claim: string }>(api.runtime.state, TAPS),
+          events,
           owners: config.owners,
           logger: api.logger,
           pollMs: config.pollMs,

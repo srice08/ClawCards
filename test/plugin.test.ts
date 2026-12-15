@@ -57,7 +57,7 @@ async function withMode<T>(mode: string, work: () => Promise<T>): Promise<T> {
 }
 
 /** Register the plugin against a fake API; returns a way to get tools for a context. */
-function load(config: Record<string, unknown> | undefined) {
+function load(config: Record<string, unknown> | undefined, system: object = { enqueueSessionEvent() {} }) {
   let factory: ToolFactory | undefined;
   let names: string[] | undefined;
   const warnings: string[] = [];
@@ -82,7 +82,7 @@ function load(config: Record<string, unknown> | undefined) {
     },
     registerService: (s) => services.push(s.id),
     on() {},
-    runtime: { state: { openKeyedStoreV2: (() => store) as never }, system: {} as never },
+    runtime: { state: { openKeyedStoreV2: (() => store) as never }, system: system as never },
   };
   plugin.register(api);
   assert.ok(factory);
@@ -120,6 +120,9 @@ describe("manifest", () => {
   test("reads answers only when configured, starting with the gateway", () => {
     assert.deepEqual(load(configured).services, ["clawcards-answers"]);
     assert.deepEqual(load({}).services, []);
+    const old = load(configured, {});
+    assert.deepEqual(old.services, []);
+    assert.match(old.errors[0]!, /can't wake an agent/);
     assert.equal(manifest.activation.onStartup, true);
   });
 

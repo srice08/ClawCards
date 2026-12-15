@@ -69,6 +69,24 @@ export type SessionEvents = {
   };
 };
 
+/**
+ * How a plugin wakes an agent on older gateways (2026.10.4
+ * src/plugins/runtime/system-events.ts, src/infra/session-event-wake.ts).
+ */
+export type LegacyWake = {
+  /** False when it wasn't queued. */
+  enqueueSystemEvent: (
+    text: string,
+    options: { agentId: string; sessionKey: string; contextKey?: string; deliveryContext?: DeliveryContext },
+  ) => boolean;
+  requestHeartbeat: (options: {
+    source: "hook"; intent: "immediate"; reason: string;
+    agentId: string; sessionKey: string; heartbeat: { target: string };
+  }) => void;
+};
+
+export type OpenKeyedStore = <T>(options: { namespace: string; maxEntries: number; defaultTtlMs?: number }) => KeyedStore<T>;
+
 /** src/plugins/plugin-registration.types.ts (OpenClawPluginService) */
 export type PluginService = {
   id: string;
@@ -89,9 +107,12 @@ export type PluginApi = {
     handler: (event: { messageId?: string; content: string; channel?: string }) => Promise<{ handled: true } | undefined>,
   ) => void;
   runtime: {
-    system: SessionEvents;
+    /** The first from about 2026.11; the others before it (see legacy.ts). */
+    system: Partial<SessionEvents> & Partial<LegacyWake>;
     state: {
-      openKeyedStoreV2: <T>(options: { namespace: string; maxEntries: number; defaultTtlMs?: number }) => KeyedStore<T>;
+      openKeyedStoreV2?: OpenKeyedStore;
+      /** The same methods, under the name used before V2. */
+      openKeyedStore?: OpenKeyedStore;
     };
   };
 };

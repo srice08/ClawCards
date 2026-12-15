@@ -12,6 +12,7 @@ import { cardUrl, decodeCardUrl, DEFLATE, PLAIN } from "../src/card.ts";
 import { openChatDb, payloadCard } from "../src/chatdb.ts";
 import type { PluginApi, PluginService, ToolFactory, AgentTool } from "../src/host.ts";
 import plugin from "../src/index.ts";
+import { openStore, sessionEvents } from "../src/legacy.ts";
 import { payloadUrl } from "../src/payload.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
 import { createWatcher, HOLD_MS } from "../src/watcher.ts";
@@ -819,7 +820,7 @@ describe("chat.db reader", () => {
   });
 });
 
-test("end to end through the plugin: send, tap, wake, update, tap again", async () => {
+for (const gateway of ["current", "2026.10.4"] as const) test(`end to end on a ${gateway} gateway: send, tap, wake, update, tap again`, async () => {
   const chat = chatDb();
   const stores = new Map<string, unknown>();
   const events: Event[] = [];
@@ -828,6 +829,8 @@ test("end to end through the plugin: send, tap, wake, update, tap again", async 
   let hook: Parameters<PluginApi["on"]>[1] | undefined;
   const fakeImsg = join(dir, "imsg");
   execFileSync("/bin/sh", ["-c", `printf '#!/bin/sh\\necho "{\\\\"messageGuid\\\\":\\\\"CARD-1\\\\",\\\\"sessionIdentifier\\\\":\\\\"S\\\\"}"\\n' > "${fakeImsg}" && chmod +x "${fakeImsg}"`]);
+  const wakes: object[] = [];
+  const open = ((o: { namespace: string }) => stores.get(o.namespace) ?? (stores.set(o.namespace, memoryStore()), stores.get(o.namespace))) as never;
   const api: PluginApi = {
     id: "clawcards",
     pluginConfig: { teamId: TEAM, imsgPath: fakeImsg, chatDbPath: chat.path, pollSeconds: 1 },
@@ -835,15 +838,23 @@ test("end to end through the plugin: send, tap, wake, update, tap again", async 
     registerTool: (t) => void (factory = t as ToolFactory),
     registerService: (s) => void (service = s),
     on: (_name, handler) => void (hook = handler),
-    runtime: {
-      state: { openKeyedStoreV2: ((o: { namespace: string }) => stores.get(o.namespace) ?? (stores.set(o.namespace, memoryStore()), stores.get(o.namespace))) as never },
-      system: {
-        enqueueSessionEvent: (text, options) => {
-          events.push({ text, options });
-          return { accepted: Promise.resolve({ ok: true }), settled: Promise.resolve({ status: "completed" }) };
+    runtime: gateway === "current"
+      ? {
+          state: { openKeyedStoreV2: open },
+          system: {
+            enqueueSessionEvent: (text, options) => {
+              events.push({ text, options });
+              return { accepted: Promise.resolve({ ok: true }), settled: Promise.resolve({ status: "completed" }) };
+            },
+          },
+        }
+      : {
+          state: { openKeyedStore: open },
+          system: {
+            enqueueSystemEvent: (text, options) => (events.push({ text, options }), true),
+            requestHeartbeat: (o) => void wakes.push(o),
+          },
         },
-      },
-    },
   };
   plugin.register(api);
   await service!.start();
@@ -873,10 +884,52 @@ test("end to end through the plugin: send, tap, wake, update, tap again", async 
     chat.tap({ url: answered(step2, { actionId: "no" }) });
     await until(2);
     assert.equal(factsOf(events[1]!).action.id, "no");
+    const wake = { source: "hook", intent: "immediate", reason: "hook:clawcards", agentId: "main", sessionKey: "agent:main:dm", heartbeat: { target: "last" } };
+    assert.deepEqual(wakes, gateway === "current" ? [] : [wake, wake]);
   } finally {
     await service!.stop!();
   }
   chat.tap({ url: answered(card(), { actionId: "no" }) });
   await new Promise((r) => setTimeout(r, 1300));
   assert.equal(events.length, 2, "nothing after stop");
+});
+
+describe("older gateways", () => {
+  const options = { agentId: "main", sessionKey: "agent:main:dm", deliveryContext: { channel: "imessage", to: OWNER } };
+
+  test("queue the answer for its session, then ask for a run; it stays open for a minute", async () => {
+    const calls: unknown[] = [];
+    let wake = () => {};
+    const events = sessionEvents(
+      { enqueueSystemEvent: (text, o) => (calls.push([text, o]), true), requestHeartbeat: (o) => void calls.push(o.sessionKey) },
+      (ms) => (assert.equal(ms, 60_000), new Promise((r) => (wake = r))),
+    )!;
+    const receipt = events.enqueueSessionEvent("hi", options);
+    assert.deepEqual(calls, [["hi", { ...options, contextKey: "clawcards:answer" }], "agent:main:dm"]);
+    assert.deepEqual(await receipt.accepted, { ok: true });
+    let done = false;
+    void receipt.settled.then(() => (done = true));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(done, false);
+    wake();
+    assert.deepEqual(await receipt.settled, { status: "completed" });
+  });
+
+  test("an answer that isn't queued is refused, and nothing is woken", async () => {
+    const events = sessionEvents({ enqueueSystemEvent: () => false, requestHeartbeat: () => assert.fail("woken") })!;
+    const { accepted } = events.enqueueSessionEvent("hi", options);
+    assert.equal((await accepted).ok, false);
+  });
+
+  test("the newer calls win, and a gateway with neither is named as too old", () => {
+    const newer = (() => assert.fail("not called")) as never;
+    assert.equal(sessionEvents({ enqueueSessionEvent: newer, enqueueSystemEvent: newer, requestHeartbeat: newer })!.enqueueSessionEvent, newer);
+    assert.equal(sessionEvents({ enqueueSystemEvent: newer }), null);
+    const v1 = memoryStore();
+    const v2 = memoryStore();
+    const o = { namespace: "n", maxEntries: 1 };
+    assert.equal(openStore({ openKeyedStore: (() => v1) as never, openKeyedStoreV2: (() => v2) as never }, o), v2);
+    assert.equal(openStore({ openKeyedStore: (() => v1) as never }, o), v1);
+    assert.throws(() => openStore({}, o), /needs 2026\.10\.4/);
+  });
 });
