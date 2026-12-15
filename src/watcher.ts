@@ -7,12 +7,13 @@
 import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
 import type { KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
-import { isStoreKey, type SentCard } from "./store.ts";
+import { current, isStoreKey, type SentCard } from "./store.ts";
 
 /** How long a row may wait for its other half; longer while its card is being sent. */
 export const HOLD_MS = 60_000;
 const BATCH = 200;
-const MAX_ATTEMPTS = 10;
+/** About a day. A refusal starts no turn, so trying again can't repeat anything. */
+const MAX_ATTEMPTS = 300;
 /** A failed turn is tried once more; it may already have acted. */
 const MAX_TURNS = 2;
 /** Long enough for a short model outage to pass. */
@@ -94,7 +95,7 @@ export function createWatcher(deps: WatcherDeps) {
         await deps.deliveries.register(claim, { ...delivery, status: "failed" });
         return;
       }
-      pending.set(claim, { claim, delivery, repeat: delivery.turns > 0, dueAt: 0, busy: false });
+      pending.set(claim, { claim, delivery, repeat: delivery.turns > 0, dueAt: delivery.dueAt ?? 0, busy: false });
     };
     for (const { key, value } of await deps.deliveries.entries()) {
       if (!elsewhere.some(([claim]) => claim === key)) await reopen(key, value);
@@ -103,11 +104,6 @@ export function createWatcher(deps: WatcherDeps) {
       void other
         .then(async () => reopen(claim, await deps.deliveries.lookup(claim)))
         .catch((e) => logger.error(`clawcards: couldn't check on an answer's delivery: ${message(e)}`));
-    }
-    // Sends cut off when the gateway stopped. One that's really still going
-    // records its own result over this.
-    for (const { key, value } of await deps.cards.entries()) {
-      if (value.status === "sending") await deps.cards.register(key, { ...value, status: "unknown" });
     }
   }
 
@@ -142,7 +138,8 @@ export function createWatcher(deps: WatcherDeps) {
   async function settle(row: TapRow): Promise<boolean> {
     const cardId = typeof row.card?.id === "string" ? row.card.id : "";
     // The id only finds our record; judge() ties the row to it by guid and chat.
-    const record = isStoreKey(cardId) ? await deps.cards.lookup(cardId) : undefined;
+    const stored = isStoreKey(cardId) ? await deps.cards.lookup(cardId) : undefined;
+    const record = stored && current(stored, now(), deps.sendingMs);
     // What the sender wrote can't be allowed to stop the watcher: content
     // that breaks judging is settled here. Storage errors still propagate,
     // and the row is tried again.
@@ -207,7 +204,8 @@ export function createWatcher(deps: WatcherDeps) {
           else firstWaiting = Math.min(firstWaiting, row.rowid);
         }
       }
-      if (rows.length < BATCH || stopped) break;
+      if (stopped) return; // not everything was seen, so the position stays
+      if (rows.length < BATCH) break;
       // From the last message again: it may be in more chats than fit here.
       const last = rows.at(-1)!.rowid;
       from = last - 1 > from ? last - 1 : last;
@@ -282,15 +280,15 @@ export function createWatcher(deps: WatcherDeps) {
       error = message(e);
     }
     const attempts = p.delivery.attempts + (refused ? 1 : 0);
-    p.dueAt = now() + (refused ? Math.min(5000 * 2 ** (attempts - 1), MAX_BACKOFF_MS) : TURN_RETRY_MS);
+    p.dueAt = now() + (refused ? Math.min(5000 * 2 ** Math.min(attempts - 1, 10), MAX_BACKOFF_MS) : TURN_RETRY_MS);
     const giveUp = attempts >= MAX_ATTEMPTS || p.delivery.turns >= MAX_TURNS;
     const tries = `${attempts} refused, ${p.delivery.turns} turns`;
     if (giveUp) {
       logger.error(`clawcards: gave up telling the agent about an answer (${tries}): ${error}`);
-    } else {
+    } else if (attempts <= 5 || attempts % 12 === 0) {
       logger.warn(`clawcards: couldn't tell the agent about an answer (${tries}), trying again: ${error}`);
     }
-    await record({ attempts, status: giveUp ? "failed" : "pending" }, 2);
+    await record({ attempts, dueAt: p.dueAt, status: giveUp ? "failed" : "pending" }, 2);
     if (giveUp) pending.delete(p.claim);
     p.busy = false;
   }
@@ -335,8 +333,21 @@ export function createWatcher(deps: WatcherDeps) {
    * pass such a message on as if it were a text.
    */
   async function isTap(guid: string): Promise<boolean> {
-    const card = source?.find(guid)?.card;
-    return typeof card?.id === "string" && isStoreKey(card.id) && (await deps.cards.lookup(card.id)) !== undefined;
+    // After a read error the watcher has no database open for a while.
+    const own = source ? undefined : await deps.open();
+    const db = source ?? own!;
+    try {
+      let row = db.find(guid);
+      // The channel can be ahead of the payload being written.
+      for (let i = 0; i < 10 && row?.empty; i++) {
+        await sleep(200);
+        row = db.find(guid);
+      }
+      const id = row?.card?.id;
+      return typeof id === "string" && isStoreKey(id) && (await deps.cards.lookup(id)) !== undefined;
+    } finally {
+      own?.close();
+    }
   }
 
   return {

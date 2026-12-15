@@ -8,7 +8,7 @@ import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./c
 import type { Config } from "./config.ts";
 import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
-import { isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
+import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update"] as const;
@@ -103,6 +103,7 @@ function makeLocks() {
 export function createToolFactory(deps: ToolDeps): ToolFactory {
   const now = deps.now ?? Date.now;
   const lock = makeLocks();
+  const asOfNow = (card: SentCard | undefined, config: Config) => card && current(card, now(), sendingMs(config));
   const notConfigured = () =>
     fail(`ClawCards isn't configured yet, so it can't send: ${deps.configProblems.join("; ")}. Then restart the gateway.`);
 
@@ -184,10 +185,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             ...(target.key === here?.key ? { deliveryContext: replyRoute(ctx) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
           });
-          // If the gateway stops mid-send, the watcher's next start turns this
-          // into "unknown": the card may have arrived, and can be answered.
+          // If the gateway stops mid-send, this counts as "unknown" once a send
+          // would have ended: the card may have arrived, and can be answered.
           const reserved = await store.registerIfAbsent(card.id, record("sending"));
-          if (!reserved) return fail(idTaken(card.id, await store.lookup(card.id)));
+          if (!reserved) return fail(idTaken(card.id, asOfNow(await store.lookup(card.id), config)));
 
           let sent;
           try {
@@ -248,7 +249,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
 
         return lock(card.id, async () => {
           const store = deps.store();
-          const prior = await store.lookup(card.id);
+          const prior = asOfNow(await store.lookup(card.id), config);
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
           if (prior.status === "sending") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
           if (prior.status === "unknown") {

@@ -430,6 +430,18 @@ describe("clawcards_update", () => {
     assert.match(retry.content[0]!.text, /already answered, another tap won't count/);
   });
 
+  test("a send the gateway never finished stops blocking its card as \"being sent\"", async () => {
+    const { tools, store } = load(configured);
+    const t = tools(inIMessage());
+    await call(t.clawcards_send, { card: exampleCard() });
+    const sent = (await store.lookup(exampleCard().id)) as SentCard;
+    for (const [ago, says] of [[1000, /being sent right now/], [151_000, /may already have arrived/]] as const) {
+      await store.register(sent.cardId, { ...sent, status: "sending", sentAt: Date.now() - ago });
+      assert.match(String((await call(t.clawcards_send, { card: exampleCard() })).error), says);
+    }
+    assert.match(String((await call(t.clawcards_update, { card: exampleCard() })).error), /didn't confirm/);
+  });
+
   test("updates a card recorded before versions were kept", async () => {
     const { tools, store } = load(configured);
     await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });

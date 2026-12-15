@@ -410,7 +410,11 @@ describe("watcher", () => {
     await s.tick();
     s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
     await s.tick();
+    assert.equal(s.events.length, 0, "it may still be going");
+    s.control.now = 420_001;
+    await s.tick();
     assert.equal(s.events.length, 1);
+    assert.equal((await s.stores.cards.lookup("dinner"))!.status, "sending", "the record is left to the send");
     assert.match(s.events[0]!.text, /this card can't be updated/);
   });
 
@@ -427,7 +431,10 @@ describe("watcher", () => {
       assert.equal(s.events.length, 1);
       s.control.hang = false;
       s.control.release(outcome);
-      for (let i = 0; i < 3; i++) await s.tick();
+      for (let i = 0; i < 3; i++) {
+        await s.tick();
+        s.control.now += 5000;
+      }
       assert.equal(s.events.length, outcome.ok ? 1 : 2, "taken over only after a refusal");
     }
   });
@@ -581,6 +588,55 @@ describe("watcher", () => {
     assert.equal(t.events.length, 1);
   });
 
+  test("a restart doesn't hurry the retry of a failed turn", async () => {
+    const s = setup();
+    await s.tick();
+    s.control.outcome = "failed";
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    s.control.outcome = "completed";
+    s.restart();
+    s.control.now = 200_000;
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    s.control.now = 300_000;
+    await s.tick();
+    assert.equal(s.events.length, 2);
+  });
+
+  test("stopping partway through a long read doesn't skip what wasn't reached", async () => {
+    const s = setup();
+    const w = s.restart();
+    await s.tick();
+    const junk = s.chat.db.prepare(`INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, balloon_bundle_id, payload_data) VALUES (?, 0, 0, 'X', 2, '${BALLOON}', x'00')`);
+    for (let i = 0; i < 250; i++) junk.run(`J${i}`);
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.stores.cards.register("dinner", record({ status: "sending", guid: "", sentAt: 60_000 }));
+    s.control.now = HOLD_MS;
+    await s.tick(); // the position may now move past the tap, if nothing waits
+    s.control.now = HOLD_MS * 2;
+    w.start();
+    await w.stop();
+    await s.stores.cards.register("dinner", record());
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 1);
+  });
+
+  test("recognizes a tap whose payload is late, or while chat.db is being reopened", async () => {
+    const s = setup();
+    const url = answered(card(), { actionId: "yes" });
+    const w = s.restart();
+    assert.equal(await w.isTap(s.chat.tap({ url }).guid), true, "nothing open yet");
+    await s.tick();
+    const late = s.chat.tap({ payload: null });
+    const asked = w.isTap(late.guid);
+    s.chat.db.prepare("UPDATE message SET payload_data = ? WHERE ROWID = ?").run(payloads([url])[0]!, late.rowid);
+    s.control.now = 200;
+    await s.tick();
+    assert.equal(await asked, true);
+  });
+
   test("starts at most two turns for one tap, also across restarts", async () => {
     const s = setup();
     await s.tick();
@@ -681,12 +737,13 @@ describe("watcher", () => {
     await f.tick();
     f.control.accept = () => ({ ok: false, error: "gone" });
     f.chat.tap({ url: answered(card(), { actionId: "yes" }) });
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 310; i++) {
       f.control.now += 10 * 60_000;
       await f.tick();
     }
-    assert.equal(f.events.length, 10);
-    assert.ok(f.logs.some((l) => /gave up .*10 refused.*gone/.test(l)));
+    assert.equal(f.events.length, 300);
+    assert.ok(f.logs.some((l) => /gave up .*300 refused.*gone/.test(l)));
+    assert.ok(f.logs.length < 50, `${f.logs.length} lines`);
   });
 
   test("an unreadable chat.db is reported once and recovers", async () => {

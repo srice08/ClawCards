@@ -176,6 +176,8 @@ export type Delivery = {
   attempts: number;
   /** Times the gateway accepted it: turns the agent may have seen it in. */
   turns: number;
+  /** When to try next, in ms since 1970. */
+  dueAt?: number;
   text: string;
   agentId: string;
   sessionKey: string;

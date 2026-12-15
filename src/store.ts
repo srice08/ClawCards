@@ -40,6 +40,14 @@ export type SentCard = {
   updates: number;
 };
 
+/**
+ * A record as it stands now. "sending" for longer than a send can take means
+ * the gateway stopped in the middle: the card may have arrived.
+ */
+export function current(card: SentCard, now: number, sendingMs: number): SentCard {
+  return card.status === "sending" && now - card.sentAt > sendingMs ? { ...card, status: "unknown" } : card;
+}
+
 const MAX_VERSIONS = 20;
 const MAX_VERSIONS_BYTES = 64 * 1024; // the gateway's store takes 1 MiB a record
 
