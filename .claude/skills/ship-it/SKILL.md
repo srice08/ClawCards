@@ -46,6 +46,12 @@ renderer; Lobster-specific cards and wiring belong in lobster-config.
    fix with a test.
 7. **Never print** handles, chat ids, message text or the Team ID: not in
    output, PR text or screenshots.
+   **Keep the owner's deployment out of the repo** as well: this repo is
+   public, and commits, PR text and its edit history stay public. Don't name
+   the machines, hostnames, hardware, private repos' files, or what happened
+   on a live run (row numbers, times, which card). Say "a live gateway" or
+   "a deployment", and describe the behavior, not the setup. Re-read the PR
+   text for this before `gh pr create`.
 8. **Open the PR** (`gh pr create --base main`) ending with this block, one
    row per criterion:
 
