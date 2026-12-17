@@ -134,6 +134,7 @@ export function createWatcher(deps: WatcherDeps) {
 
   /** Judge one row. False while it has to wait. */
   async function settle(row: TapRow): Promise<boolean> {
+    if (row.self) return true; // a card the Mac sent: nothing to judge or say
     const cardId = typeof row.card?.id === "string" ? row.card.id : "";
     // The id only finds our record; judge() ties the row to it by guid and chat.
     const stored = isStoreKey(cardId) ? await deps.cards.lookup(cardId) : undefined;
@@ -156,6 +157,7 @@ export function createWatcher(deps: WatcherDeps) {
       if (now() - since < (record?.status === "sending" ? deps.sendingMs : HOLD_MS)) return false;
       heldSince.delete(key);
     }
+    if (verdict.kind === "skip") return true;
     if (verdict.kind !== "accept") {
       logger.info(`clawcards: ignored an answer (row ${row.rowid}): ${verdict.reason}`);
       return true;

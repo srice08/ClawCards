@@ -54,6 +54,9 @@ function toRow(r: Record<string, unknown>): TapRow {
     rowid: Number(r.rowid),
     guid: String(r.guid),
     answersGuid: target === r.guid ? "" : target,
+    // Messages keeps a card the Mac sent as an association pointing at
+    // itself. A card someone else sends looks the same, so only the Mac's.
+    ...(r.fromMe && target !== "" && target === r.guid ? { self: true } : {}),
     sender: String(r.sender),
     chatRowid: r.chatRowid === null ? null : Number(r.chatRowid),
     chatGuid: String(r.chatGuid),

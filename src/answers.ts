@@ -18,6 +18,8 @@ export type TapRow = {
   guid: string;
   /** The card message it answers: the original's guid, also after updates. */
   answersGuid: string;
+  /** From the Mac and pointing at itself: a card the Mac sent, not an answer. */
+  self?: boolean;
   sender: string;
   chatRowid: number | null;
   chatGuid: string;
@@ -85,7 +87,9 @@ export type Verdict =
   | { kind: "accept"; answer: Answer }
   /** Not judgeable yet: the row or our record of the send is still being written. */
   | { kind: "hold"; reason: string }
-  | { kind: "ignore"; reason: string };
+  | { kind: "ignore"; reason: string }
+  /** Not an answer at all: passed over without a word. */
+  | { kind: "skip" };
 
 export type Answer = {
   /** One answer counts per version of a card. */
@@ -104,6 +108,7 @@ export type Answer = {
 export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
   const ignore = (reason: string): Verdict => ({ kind: "ignore", reason });
   const hold = (reason: string): Verdict => ({ kind: "hold", reason });
+  if (row.self) return { kind: "skip" };
   if (!row.card) return row.empty ? hold("no payload yet") : ignore("no readable card in it");
   // Sends are recorded before imsg runs, so this is never just early.
   if (!record) return ignore("no card with that id was sent");
