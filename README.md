@@ -17,7 +17,7 @@ testing; this repo is where its public parts are moving:
 | Part | Where it will live | State |
 |---|---|---|
 | The card format: JSON Schema, card-writing guide, examples, frozen wire fixtures | this repo | Moving here |
-| An OpenClaw plugin: send and update cards, read taps, teach the agent to write cards | this repo | In progress ([plan](docs/plugin-plan.md)) |
+| An OpenClaw plugin: send and update cards, read taps, and a skill that teaches the agent to design cards ([`skills/clawcards`](skills/clawcards/SKILL.md)) | this repo | In progress ([plan](docs/plugin-plan.md)) |
 | The iPhone app that draws cards | App Store | In TestFlight |
 
 Sending a card needs `imsg send-balloon` from
