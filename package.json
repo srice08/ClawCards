@@ -12,7 +12,8 @@
     "dist",
     "schema",
     "renderer.json",
-    "openclaw.plugin.json"
+    "openclaw.plugin.json",
+    "skills"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

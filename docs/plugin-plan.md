@@ -42,7 +42,7 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 | `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send. |
 | `clawcards_validate` | `api.registerTool` | Validation + packed size only; no send. Cheap self-check for the model. |
 | Results watcher | `api.registerService` | Poll `chat.db` read-only for answer rows (the iMessage channel can't carry them; check 2), apply the trust rules, start a turn in the sending session with `enqueueSessionEvent` (check 3). |
-| `clawcards` skill | manifest `skills: ["skills/clawcards"]` | How a claw designs its own cards: card vs text, components, patterns per job, update in place, limits. See "The skill is the product surface". |
+| `clawcards` skill | manifest `skills: ["./skills"]` | How a claw designs its own cards: card vs text, components, patterns per job, update in place, limits. See "The skill is the product surface". |
 | `openclaw clawcards …` | `api.registerCli` (later) | `doctor` (imsg has `send-balloon`, Full Disk Access, balloon id), `results --redact`. |
 
 **Trust model, enforced in code** (README "Trust model"): a result counts only
@@ -197,8 +197,19 @@ archived URL in `payload_data`).
   chat with oneself, as in OpenClaw's iMessage channel; the owner's taps
   elsewhere look like the agent's own and are ignored.
 
-**4. Skill** — `SKILL.md` from `docs/cards.md`, OpenClaw `metadata.openclaw`
-frontmatter, guide checker extended.
+**4. Skill** — done: `skills/clawcards/SKILL.md`, shipped by the manifest's
+`skills: ["./skills"]`. Written for an agent that has the three tools rather
+than the scripts: when a card beats text, the validate → send → answer → update
+loop, what an answer looks like and how far to trust it, patterns per job, a
+compact catalog of every component, the action kinds, what comes back, the
+limits, and how an owner adds their own style. The agent can't measure a card,
+so its layout rules come from measuring cards with the app's renderer
+(`check_fit.py`): up to four `kv` lines, and two tappable rows with subtitles
+(three without), because a third tall row makes the answered card too tall. `check-guide.py` holds
+it to the schema like `cards.md`. It also checks the frontmatter OpenClaw
+reads, the manifest and package entries, that it names exactly the plugin's
+tools, that its sample answer has `src/answers.ts`'s wording and fields, that it
+has no references to repo scripts, and a 32 KiB size cap.
 
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.

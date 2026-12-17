@@ -100,6 +100,105 @@ class CheckGuideTests(unittest.TestCase):
                     "examples/check_card.py doesn't exist")
 
 
+@unittest.skipUnless((ROOT / "openclaw.plugin.json").is_file(), "the card-writing skill ships with the plugin repo")
+class CheckSkillTests(unittest.TestCase):
+    """Each skill check, shown failing on a skill or manifest broken on purpose."""
+
+    def skill(self):
+        return (ROOT / check_guide.SKILL).read_text(encoding="utf-8")
+
+    def manifest(self):
+        return json.loads((ROOT / "openclaw.plugin.json").read_text(encoding="utf-8"))
+
+    def broken(self, old, new, *fragments, manifest=None):
+        text = self.skill()
+        self.assertIn(old, text, "test is stale: the skill no longer has this text")
+        errors = check_guide.lint_skill(ROOT, text.replace(old, new, 1), manifest)
+        for fragment in fragments:
+            self.assertTrue(any(fragment in e for e in errors), f"{fragment!r} not in {errors}")
+
+    def test_repo_skill_passes(self):
+        self.assertEqual(check_guide.lint_skill(ROOT), [])
+
+    def test_missing_node_fails(self):
+        self.broken("| `toggle` | `name`, `label?` | An on/off switch. |\n", "", "node `toggle` is missing")
+
+    def test_invented_node_fails(self):
+        self.broken("| `spacer` |", "| `slider` | `name` | x |\n| `spacer` |", "`slider` is not a node type")
+
+    def test_missing_field_fails(self):
+        self.broken("| `kv` | `key`, `value` |", "| `kv` | `key` |", "`kv`: field `value` is in the schema")
+
+    def test_invented_field_fails(self):
+        self.broken("| `kv` | `key`, `value` |", "| `kv` | `key`, `value`, `note?` |", "field `note` is documented but not")
+
+    def test_nested_field_missing_fails(self):
+        self.broken("`items[].label`, `items[].checked?`", "`items[].label`", "`checklist`: field `items[].checked`")
+
+    def test_required_flag_fails(self):
+        self.broken("| `header` | `icon?`, `title`,", "| `header` | `icon?`, `title?`,", "`header`: `title` should be required")
+        self.broken("| `ring` | `value`, `label`, `sublabel?` |", "| `ring` | `value`, `label`, `sublabel` |",
+                    "`ring`: `sublabel` should be marked ?")
+
+    def test_card_and_action_fields_fail(self):
+        self.broken("`expanded?`, `actions`, `result?`", "`expanded?`, `actions`", "card: field `result` is in the schema")
+        self.broken("`destructive?`, `value?`, `url?`, `icon?`", "`destructive?`, `value?`, `url?`",
+                    "action: field `icon` is in the schema")
+
+    def test_enum_drift_fails(self):
+        self.broken("`neutral`, `good`, `warn`, `bad`, `accent`", "`neutral`, `good`, `warn`, `bad`", "'Values': `tone`")
+
+    def test_limit_drift_fails(self):
+        self.broken("| Packed URL | 7 KB |", "| Packed URL | 8 KB |", "'Packed URL' says 8 KB; the code says 7 KB")
+
+    def test_invalid_card_block_fails(self):
+        self.broken('"kind": "submit"},', '"kind": "submitt"},', "JSON block")
+        self.broken('"action": "deli"}', '"action": "delly"}', "names action 'delly'")
+
+    def test_unknown_or_missing_tool_fails(self):
+        self.broken("`clawcards_validate`: checks", "`clawcards_check`: checks", "mentions clawcards_check")
+        manifest = self.manifest()
+        manifest["contracts"]["tools"].append("clawcards_cancel")
+        self.broken("# ClawCards", "# ClawCards", "never mentions the tool clawcards_cancel", manifest=manifest)
+
+    def test_answer_wording_drift_fails(self):
+        self.broken("`[ClawCards] Someone answered a card you sent`", "`[ClawCards] A card was answered`",
+                    "which src/answers.ts doesn't write")
+
+    def test_sample_answer_fields_fail(self):
+        self.broken('"from": <sender>, ', "", "the sample answer shows")
+        self.broken('"at": <time>}', '"at": <time>, "chat": <id>}', "the sample answer shows")
+
+    def test_indented_code_is_not_a_table(self):
+        # After the catalog, inside the same section: read as a row, it would replace `kv`'s.
+        text = self.skill()
+        self.assertIn("### Card and action fields", text)
+        # An indented fence (as in a list item) whose content line starts at column 0.
+        text = text.replace("### Card and action fields", "  ```text\n| `kv` | `key` |\n  ```\n\n### Card and action fields", 1)
+        self.assertEqual(check_guide.lint_skill(ROOT, text), [])
+
+    def test_table_errors_name_their_document(self):
+        errors = check_guide.table_errors("x", [["`a`", "string", ""]], [("b", "string", True)], doc="SKILL.md")
+        self.assertTrue(errors and all(e.startswith("SKILL.md 'x'") for e in errors), errors)
+
+    def test_frontmatter_fails(self):
+        self.broken("name: clawcards", "name: cards", "name should be 'clawcards'")
+        self.broken('description: "Design', 'description: "' + "x" * 160 + ' Design', "under 160 characters")
+        self.broken('metadata: { "openclaw"', 'metadata: { openclaw', "one line of JSON with an openclaw object")
+        self.broken("---\nname:", "name:", "no frontmatter")
+
+    def test_size_cap_fails(self):
+        self.broken("## Style", "## Style\n" + "x" * check_guide.MAX_SKILL_BYTES, "it's read whole")
+
+    def test_repo_paths_fail(self):
+        self.broken("## Style", "Run examples/check_fit.py first.\n\n## Style", "refers to examples/check_fit.py")
+
+    def test_manifest_must_ship_it(self):
+        manifest = self.manifest()
+        del manifest["skills"]
+        self.broken("# ClawCards", "# ClawCards", "'skills' should list ./skills", manifest=manifest)
+
+
 @unittest.skipUnless((ROOT / "Shared").is_dir() and (ROOT / "Tests").is_dir(),
                      "needs the app's Swift sources (Shared/, Tests/): run in the ClawCards-iOS repo")
 class CodeDriftTests(unittest.TestCase):

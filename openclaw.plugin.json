@@ -15,6 +15,9 @@
       "clawcards_update"
     ]
   },
+  "skills": [
+    "./skills"
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

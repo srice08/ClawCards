@@ -124,12 +124,13 @@ describe("manifest", () => {
     assert.deepEqual(old.services, []);
     assert.match(old.errors[0]!, /can't wake an agent/);
     assert.equal(manifest.activation.onStartup, true);
+    assert.deepEqual(manifest.skills, ["./skills"], "ships the card-writing skill");
   });
 
   test("package.json points the gateway at the entry, source and built", () => {
     assert.deepEqual(pkg.openclaw.extensions, ["./src/index.ts"]);
     assert.deepEqual(pkg.openclaw.runtimeExtensions, ["./dist/index.js"]);
-    for (const f of ["dist", "schema", "renderer.json", "openclaw.plugin.json"]) assert.ok(pkg.files.includes(f), f);
+    for (const f of ["dist", "schema", "renderer.json", "openclaw.plugin.json", "skills"]) assert.ok(pkg.files.includes(f), f);
   });
 });
 
