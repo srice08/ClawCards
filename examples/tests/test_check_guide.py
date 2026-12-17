@@ -165,6 +165,21 @@ class CheckSkillTests(unittest.TestCase):
         self.broken("`[ClawCards] Someone answered a card you sent`", "`[ClawCards] A card was answered`",
                     "which src/answers.ts doesn't write")
 
+    def test_sample_answer_fields_fail(self):
+        self.broken('"from": <sender>, ', "", "the sample answer shows")
+        self.broken('"at": <time>}', '"at": <time>, "chat": <id>}', "the sample answer shows")
+
+    def test_indented_code_is_not_a_table(self):
+        # After the catalog, inside the same section: read as a row, it would replace `kv`'s.
+        text = self.skill()
+        self.assertIn("### Card and action fields", text)
+        text = text.replace("### Card and action fields", "  ```text\n  | `kv` | `key` |\n  ```\n\n### Card and action fields", 1)
+        self.assertEqual(check_guide.lint_skill(ROOT, text), [])
+
+    def test_table_errors_name_their_document(self):
+        errors = check_guide.table_errors("x", [["`a`", "string", ""]], [("b", "string", True)], doc="SKILL.md")
+        self.assertTrue(errors and all(e.startswith("SKILL.md 'x'") for e in errors), errors)
+
     def test_frontmatter_fails(self):
         self.broken("name: clawcards", "name: cards", "name should be 'clawcards'")
         self.broken('description: "Design', 'description: "' + "x" * 160 + ' Design', "under 160 characters")

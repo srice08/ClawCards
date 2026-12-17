@@ -30,8 +30,9 @@ Send a card when the person's answer fits a few taps:
 - **live status** you'll update: a print job, a delivery, a long task;
 - **something you found** that they should confirm or open: a booking, a charge, a draft.
 
-Write plain text instead for conversation, open questions, long explanations,
-and any chat that isn't iMessage. One card per decision. If the person just asked a question, answer it;
+Write plain text instead for conversation, open questions and long
+explanations. Cards only reach iPhones over iMessage: from any other channel,
+send one only with `chat` set to one of the plugin's allowed recipients. One card per decision. If the person just asked a question, answer it;
 don't turn every reply into a card.
 
 Everyone in the chat sees the card, and it stays in their Messages history. Put
@@ -54,7 +55,9 @@ nothing in a card that you wouldn't put in a text to that chat.
    ```
 
 5. **Act on it**, then **close the card** with `clawcards_update`: the same `id`
-   and `summary`, `"actions": []`, and a header badge with the outcome.
+   and `summary`, `"actions": []`, and a header badge with the outcome. If the
+   send or the answer said the card **can't be updated**, reply in a message
+   instead.
 
 For live status, call `clawcards_update` each time the state changes, and close
 it when it's done.
@@ -72,8 +75,9 @@ to undo, make the card say exactly what will happen.
   tapped an **earlier version**, check with them before doing anything that
   matters.
 - If it says it **may be a repeat**, don't act twice.
-- In a group chat only the owners' answers reach you, and only the first answer
-  to each version of a card counts.
+- One answer counts per version of a card, in any chat; in a group chat, only
+  the owners' answers reach you. An answer marked not certain is counted on its
+  own, so it may duplicate another.
 
 ## Anatomy
 
@@ -138,9 +142,10 @@ highlighted afterwards.
 }
 ```
 
-Two rows fit in the thread; a third makes the card too tall once it's answered.
-For three or more options, use `chips` with a `submit` action (the chosen chip
-comes back in `values`), or put the rows in `expanded`.
+Rows with a subtitle are tall: two fit in the thread, and a third makes the
+card too tall once it's answered. Without subtitles, three fit. For more
+options, use `chips` with a `submit` action (the chosen chip comes back in
+`values`), or put the rows in `expanded`.
 
 **Fill a form.** Keep the thread compact and put the inputs in `expanded`, with
 a `submit` action to send them and an `expand` action to open the view.
@@ -325,8 +330,8 @@ type.
 The tools can't measure a card's height, so stay well inside the bubble:
 
 - **The thread is a glance.** A header plus one or two compact blocks: up to
-  four `kv` lines, **two** tappable rows, one `stats` row, a three-step timeline,
-  a ring. Lists, charts, tables, tabs and longer forms go in `expanded`, with an
+  four `kv` lines, two rows with subtitles (three without), one `stats` row, a
+  three-step timeline, a ring. Lists, charts, tables, tabs and longer forms go in `expanded`, with an
   `expand` action.
 - **The answered card must fit too.** Once tapped, the card shows the answer
   where the buttons were, and that can be taller than the buttons: a card
@@ -335,8 +340,9 @@ The tools can't measure a card's height, so stay well inside the bubble:
   action labels of one or two.
 - A card taller than the bubble fades its body and keeps its buttons. That is a
   fallback, not a layout.
-- If `clawcards_validate` reports a packed size near the 7 KB limit, cut
-  content: the same card can pack a little larger on another machine.
+- The packed size `clawcards_validate` reports is what `clawcards_send` uses;
+  above 7 KB the send is refused. A card that large is too big for the thread
+  anyway: move content to `expanded` or cut it.
 
 ## Style
 

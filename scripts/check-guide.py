@@ -33,7 +33,7 @@ def sections(text):
     """{heading: [table rows as lists of cells]} for every heading."""
     out, heading, in_code = {}, None, False
     for line in text.splitlines():
-        if line.startswith("```"):
+        if line.lstrip().startswith("```"):
             in_code = not in_code
         elif in_code:
             continue
@@ -94,14 +94,14 @@ def table_errors(heading, rows, expected, doc=GUIDE):
             continue
         documented[cells[0].strip("`")] = (cells[1], cells[2] == "yes")
     want = {name: (t, req) for name, t, req in expected}
-    errors += field_errors(f"{GUIDE} '{heading}'", {n: r for n, (_, r) in documented.items()},
+    errors += field_errors(f"{doc} '{heading}'", {n: r for n, (_, r) in documented.items()},
                            {n: r for n, _, r in expected})
     for name in want.keys() & documented.keys():
         (t, req), (dt, dreq) = want[name], documented[name]
         if t != dt:
-            errors.append(f"{GUIDE} '{heading}': `{name}` has type {dt}; the schema says {t}")
+            errors.append(f"{doc} '{heading}': `{name}` has type {dt}; the schema says {t}")
         if req != dreq:
-            errors.append(f"{GUIDE} '{heading}': `{name}` required should be {'yes' if req else 'blank'}")
+            errors.append(f"{doc} '{heading}': `{name}` required should be {'yes' if req else 'blank'}")
     return errors
 
 
@@ -314,6 +314,15 @@ def lint_skill(root=ROOT, text=None, manifest=None):
     for q in quoted:
         if q.rstrip(" .…") != "[ClawCards]" and q not in answers:
             errors.append(f"{SKILL}: quotes {q!r}, which src/answers.ts doesn't write")
+    # The sample answer's fields are the ones answerText() writes.
+    facts = re.search(r"const facts = \{(.*?)\n  \};", answers, re.S)
+    written = set(re.findall(r"(\w+): ", facts.group(1))) if facts else set()
+    sample = next((b for b in re.findall(r"^ *```text\n(.*?)^ *```", text, re.S | re.M) if "[ClawCards]" in b), "")
+    shown = set(re.findall(r'"(\w+)":', sample))
+    if not written:
+        errors.append("src/answers.ts: can't find answerText()'s facts, so the skill's sample answer isn't checked")
+    elif shown != written:
+        errors.append(f"{SKILL}: the sample answer shows {sorted(shown)}; src/answers.ts writes {sorted(written)}")
 
     # The agent has the tools, not this repo's scripts and docs.
     for ref in sorted(set(re.findall(r"\b(?:examples|docs|scripts)/[\w./-]+|\b\w+\.py\b", text))):

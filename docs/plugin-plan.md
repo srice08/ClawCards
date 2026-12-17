@@ -204,11 +204,11 @@ loop, what an answer looks like and how far to trust it, patterns per job, a
 compact catalog of every component, the action kinds, what comes back, the
 limits, and how an owner adds their own style. The agent can't measure a card,
 so its layout rules come from measuring cards with the app's renderer
-(`check_fit.py`): up to four `kv` lines or two tappable rows in the thread,
-because a third row makes the answered card too tall. `check-guide.py` holds
+(`check_fit.py`): up to four `kv` lines, and two tappable rows with subtitles
+(three without), because a third tall row makes the answered card too tall. `check-guide.py` holds
 it to the schema like `cards.md`. It also checks the frontmatter OpenClaw
 reads, the manifest and package entries, that it names exactly the plugin's
-tools, that it quotes an answer the way `src/answers.ts` writes one, that it
+tools, that its sample answer has `src/answers.ts`'s wording and fields, that it
 has no references to repo scripts, and a 32 KiB size cap.
 
 **5. Release v0.1.0**
