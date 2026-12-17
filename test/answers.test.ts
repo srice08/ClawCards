@@ -350,6 +350,10 @@ describe("watcher", () => {
     await s.tick();
     assert.equal(s.events.length, 1, "the real tap still counts");
     assert.ok(!s.logs.some((l) => l.includes(`row ${own.rowid}`)), s.logs.join("\n"));
+    // A card someone else sends points at itself too: that one is still explained.
+    const theirs = s.chat.tap({ self: true, type: 3, url: PLAIN + Buffer.from(JSON.stringify(card())).toString("base64") });
+    await s.tick();
+    assert.ok(s.logs.some((l) => l.includes(`row ${theirs.rowid}`)), s.logs.join("\n"));
     assert.equal(judge({ rowid: 1, guid: "C", answersGuid: "", self: true, sender: "", chatRowid: 1, chatGuid: "any;-;x", sentAt: T0, card: card() } as TapRow, record(), []).kind, "skip");
   });
 

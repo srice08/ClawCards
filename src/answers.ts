@@ -18,7 +18,7 @@ export type TapRow = {
   guid: string;
   /** The card message it answers: the original's guid, also after updates. */
   answersGuid: string;
-  /** The row is a card we sent, not an answer: it points at itself. */
+  /** From the Mac and pointing at itself: a card the Mac sent, not an answer. */
   self?: boolean;
   sender: string;
   chatRowid: number | null;
