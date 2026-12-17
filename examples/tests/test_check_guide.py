@@ -173,7 +173,8 @@ class CheckSkillTests(unittest.TestCase):
         # After the catalog, inside the same section: read as a row, it would replace `kv`'s.
         text = self.skill()
         self.assertIn("### Card and action fields", text)
-        text = text.replace("### Card and action fields", "  ```text\n  | `kv` | `key` |\n  ```\n\n### Card and action fields", 1)
+        # An indented fence (as in a list item) whose content line starts at column 0.
+        text = text.replace("### Card and action fields", "  ```text\n| `kv` | `key` |\n  ```\n\n### Card and action fields", 1)
         self.assertEqual(check_guide.lint_skill(ROOT, text), [])
 
     def test_table_errors_name_their_document(self):
