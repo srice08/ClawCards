@@ -156,6 +156,7 @@ export function createWatcher(deps: WatcherDeps) {
       if (now() - since < (record?.status === "sending" ? deps.sendingMs : HOLD_MS)) return false;
       heldSince.delete(key);
     }
+    if (verdict.kind === "skip") return true;
     if (verdict.kind !== "accept") {
       logger.info(`clawcards: ignored an answer (row ${row.rowid}): ${verdict.reason}`);
       return true;

@@ -61,13 +61,13 @@ function chatDb() {
   let n = 0;
   return {
     path, db,
-    tap(o: { answers?: string; url?: string; payload?: Uint8Array | null; chat?: number | null; handle?: number; fromMe?: number; type?: number; at?: number; balloon?: string; own?: string }) {
+    tap(o: { answers?: string; url?: string; payload?: Uint8Array | null; chat?: number | null; handle?: number; fromMe?: number; type?: number; at?: number; balloon?: string; own?: string; self?: boolean }) {
       const guid = `TAP-${++n}`;
       const payload = o.payload !== undefined ? o.payload : payloads([o.url!])[0]!;
       const { lastInsertRowid } = db.prepare(
         `INSERT INTO message (guid, is_from_me, date, associated_message_guid, associated_message_type, payload_data, balloon_bundle_id, handle_id, destination_caller_id)
          VALUES (?, ?, (? - 978307200) * 1000000000, ?, ?, ?, ?, ?, ?)`,
-      ).run(guid, o.fromMe ?? 0, o.at ?? T0, o.answers ?? "CARD-1", o.type ?? 2, payload, o.balloon ?? BALLOON, o.handle ?? 1, o.own ?? "+15559999999");
+      ).run(guid, o.fromMe ?? 0, o.at ?? T0, o.self ? guid : o.answers ?? "CARD-1", o.type ?? 2, payload, o.balloon ?? BALLOON, o.handle ?? 1, o.own ?? "+15559999999");
       if (o.chat !== null) db.prepare("INSERT INTO chat_message_join VALUES (?, ?)").run(o.chat ?? 1, lastInsertRowid);
       return { guid, rowid: Number(lastInsertRowid) };
     },
@@ -339,6 +339,18 @@ describe("watcher", () => {
     await s.stores.cards.register("dinner", record());
     await s.tick();
     assert.deepEqual(s.events.map((e) => factsOf(e).cardId), ["other", "dinner"]);
+  });
+
+  test("passes over the row Messages keeps for a card we sent, without a word", async () => {
+    // Messages stores a sent card as an association pointing at itself.
+    const s = setup();
+    await s.tick();
+    const own = s.chat.tap({ self: true, fromMe: 1, type: 3, url: PLAIN + Buffer.from(JSON.stringify(card())).toString("base64") });
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 1, "the real tap still counts");
+    assert.ok(!s.logs.some((l) => l.includes(`row ${own.rowid}`)), s.logs.join("\n"));
+    assert.equal(judge({ rowid: 1, guid: "C", answersGuid: "", self: true, sender: "", chatRowid: 1, chatGuid: "any;-;x", sentAt: T0, card: card() } as TapRow, record(), []).kind, "skip");
   });
 
   test("gives up on a row nothing ever explains, logging it once", async () => {
