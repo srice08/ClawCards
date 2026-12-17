@@ -1,6 +1,6 @@
 {
   "name": "openclaw-clawcards",
-  "version": "0.0.0",
+  "version": "0.1.0-beta.2",
   "private": true,
   "description": "OpenClaw plugin for ClawCards: interactive cards in iMessage, drawn by the ClawCards iPhone app.",
   "license": "MIT",
