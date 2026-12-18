@@ -378,8 +378,11 @@ The tools can't measure a card's height, so stay well inside the bubble:
   with tappable rows grows by about 45 pt.
 - **Short text.** Titles and subtitles of a few words, badge labels of one word,
   action labels of one or two.
-- A card taller than the bubble fades its body and keeps its buttons. That is a
-  fallback, not a layout.
+- A card taller than the bubble fades its body and can't be answered in the
+  thread: its answer buttons give way to **Open to answer**, and your owner
+  answers in the full view, which shows `expanded` if the card has one (so
+  put everything an answer depends on there). That is a fallback, not a
+  layout: it costs a tap.
 - The packed size `clawcards_validate` reports is what `clawcards_send` uses;
   above 7 KB the send is refused. A card that large is too big for the thread
   anyway: move content to `expanded` or cut it.
