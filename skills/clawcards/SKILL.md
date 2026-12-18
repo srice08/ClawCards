@@ -83,8 +83,8 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   `{"$each": "<list var>", "node": {…}}`: one node per item, with
   `{{item.<field>}}` inside. That's all: no conditions.
 - **Vars.** Each has a `name`, a `type` (`text` or `list`, with its `fields`),
-  an `example`, and optionally `required`, `description`, `maxLength` and, for
-  a list, `max` items. Saving fills the template twice, with every example and
+  an `example`, and optionally `required` (a required list needs at least one
+  item), `description`, `maxLength` and, for a list, `max` items. Saving fills the template twice, with every example and
   with only the required ones, and checks both cards: make the `id` slot
   required. A var's text is only text: it can't add slots or nodes.
 - **`ttlMinutes`** makes each filled card expire that long after it's sent.

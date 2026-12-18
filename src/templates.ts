@@ -241,6 +241,8 @@ export function fillTemplate(t: Template, given: unknown, nowSeconds: number): F
       continue;
     }
     if (v.max !== undefined && value.length > v.max) errors.push(`"${v.name}" has ${value.length} items; at most ${v.max}`);
+    // A required list with nothing in it would fill a card that shows none of it.
+    if (v.required && value.length === 0) errors.push(`"${v.name}" is required: give at least one item`);
     const fields = v.fields ?? [];
     const names = fields.map((f) => f.name).sort().join();
     const items: Record<string, string>[] = [];
