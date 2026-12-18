@@ -249,7 +249,9 @@ time costs tokens and drifts. A template is a saved card with slots:
   edit the gateway's config.
 - **Answers say where a card came from, per version.** Each recorded version
   keeps the template name and whether it was pinned. An update filled from the
-  same pinned template keeps both; any other update clears them. The answer's
+  same pinned template keeps the name, and stays pinned only if it's identical
+  to the last, pinned, version (a retry): one that shows something new isn't
+  the card the operator pinned a meaning to. Any other update clears both. The answer's
   facts gain `"template": "<name>"` and `"pinned": true` for the version that
   was tapped. An operator's rules can then trust a tap on a pinned template
   (an approval) more than one on a card drawn freehand. Both come from our

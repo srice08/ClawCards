@@ -328,8 +328,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           }
           // Pinned only when filled from the pinned template the card was first
           // sent from: a pinned fill can't vouch for a card that began freehand
-          // (Messages keeps its first summary) or as another template.
-          const keepsPin = given.made.pinned && prior.origin?.pinned && prior.origin.template === given.made.template;
+          // (Messages keeps its first summary) or as another template. And only
+          // unchanged (a retry of the last, pinned, version): a re-fill that
+          // shows something new is a new card, not the one the owner pinned a
+          // meaning to, so it isn't pinned.
+          const keepsPin = given.made.pinned && prior.origin?.pinned && prior.origin.template === given.made.template
+            && last?.pinned === true && fingerprint(card) === last.print;
           const made: Made = given.made.template ? { template: given.made.template, ...(keepsPin ? { pinned: true as const } : {}) } : {};
           // A version is trusted for what it was made from, not what came before:
           // a hand-written update to a pinned template's card isn't pinned. (An
