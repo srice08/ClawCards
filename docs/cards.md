@@ -556,7 +556,7 @@ How the renderer draws them:
 - Destructive actions are red and ask a second time.
 - At most three actions show in the thread bar; `expand` hides once the
   full view is open. Actions placed by a `row` or `button` (in either view)
-  leave the bar.
+  leave the thread's bar; the full view's bar keeps any it doesn't draw.
 - With two or more buttons, the bar drops icons: keep labels short.
 - Once answered, the card shows the answer instead of the bar, and no
   further taps are sent.
@@ -623,8 +623,11 @@ and to show the outcome after an answer.
 | Actions in the thread | 3 | More only show in the full view. |
 | Newest `minRenderer` | 2 | What current apps draw. |
 
-A card taller than the bubble still works: the body fades, the action bar
-stays, and **Open** shows the full view. Treat it as a bug in the card:
+A card taller than the bubble still works, but can't be answered in the
+thread: the body fades, and its answer buttons give way to **Open to
+answer**, which opens the full view (a card without them offers **Open**).
+The full view shows `expanded` if the card has it, so put everything an
+answer depends on there too. Treat it as a bug in the card:
 [the layout check](#checking-the-layout) fails it and `send_card.py` refuses
 it.
 
@@ -672,8 +675,9 @@ What the renderer does for you, so a card doesn't have to:
   mode, whatever the tint. Filled buttons and chips get black or white text.
 - With two or more buttons the bar drops icons; only the primary action is
   filled; destructive actions are red and ask twice.
-- A card taller than the bubble keeps its action bar and fades its body
-  under **Open**. That is a fallback, not a layout.
+- A card taller than the bubble fades its body, and its answer buttons give
+  way to **Open to answer**: it is answered only in the full view. That is
+  a fallback, not a layout.
 
 What a card should do:
 
