@@ -548,6 +548,33 @@ describe("watcher", () => {
     assert.ok(!/not certain|earlier version/.test(s.events[1]!.text));
   });
 
+  test("says which template the tapped version came from, and only that version's", async () => {
+    const pinnedV = { ...cardVersion(card(), 0), template: "approval", pinned: true as const };
+    const handV = cardVersion(card({ summary: "Dinner on Friday? (edited)" }), 1);
+    const s = setup([record({ versions: [pinnedV, handV], nextVersion: 2 })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    s.chat.tap({ url: answered(card({ summary: "Dinner on Friday? (edited)" }), { actionId: "no" }) });
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    const [first, second] = s.events.map(factsOf);
+    assert.equal(first.template, "approval");
+    assert.equal(first.pinned, true);
+    assert.match(s.events[0]!.text, /earlier version/);
+    assert.ok(!("template" in second) && !("pinned" in second), JSON.stringify(second));
+  });
+
+  test("a guessed version vouches for nothing: no template facts when it's uncertain", async () => {
+    const pinnedV = { ...cardVersion(card({ actions: [{ id: "yes", label: "Pay now", kind: "confirm" }] }), 25), template: "approval", pinned: true as const };
+    const s = setup([record({ versions: [pinnedV], nextVersion: 26 })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.match(s.events[0]!.text, /not certain which version/);
+    const facts = factsOf(s.events[0]!);
+    assert.ok(!("template" in facts) && !("pinned" in facts), JSON.stringify(facts));
+  });
+
   test("tells the agent again when its turn fails, but not when it's cancelled", async () => {
     for (const outcome of ["failed", "cancelled"] as const) {
       const s = setup();

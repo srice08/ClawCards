@@ -41,6 +41,7 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 | `clawcards_send` | `api.registerTool` | Validate against `schema/card.v2.schema.json`, pack to a `data:` URL (deflate above 3 KiB), refuse over limits, run `imsg send-balloon` via `execFile`, record card id → message guid/session. |
 | `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send. |
 | `clawcards_validate` | `api.registerTool` | Validation + packed size only; no send. Cheap self-check for the model. |
+| `clawcards_template` | `api.registerTool` | List, show, save and delete card templates; the other tools take `template` + `vars` in place of `card` (phase 4b). |
 | Results watcher | `api.registerService` | Poll `chat.db` read-only for answer rows (the iMessage channel can't carry them; check 2), apply the trust rules, start a turn in the sending session with `enqueueSessionEvent` (check 3). |
 | `clawcards` skill | manifest `skills: ["./skills"]` | How a claw designs its own cards: card vs text, components, patterns per job, update in place, limits. See "The skill is the product surface". |
 | `openclaw clawcards …` | `api.registerCli` (later) | `doctor` (imsg has `send-balloon`, Full Disk Access, balloon id), `results --redact`. |
@@ -210,6 +211,55 @@ it to the schema like `cards.md`. It also checks the frontmatter OpenClaw
 reads, the manifest and package entries, that it names exactly the plugin's
 tools, that its sample answer has `src/answers.ts`'s wording and fields, that it
 has no references to repo scripts, and a 32 KiB size cap.
+
+**4b. Templates** — done: `src/templates.ts`, `clawcards_template`, the
+skill's "Templates" section. A claw sends the same shapes again and again
+(an approval, a daily status, a pick-one), and rewriting the whole card each
+time costs tokens and drifts. A template is a saved card with slots:
+
+- **Shape.** A v2 card whose strings may hold `{{name}}`, plus a `vars` list:
+  `name`, `type` (`text` | `list`), `required`, `description`, `example`, and
+  optional `maxLength` and `pattern` (a text var, or each field of a list
+  item; a full match, compiled as `new RegExp(p, "u")`) and `max` (items in
+  a list). A template may set `ttlMinutes`: the
+  filled card's `exp` is that long after the send or update. The card `id` is
+  a template string too (`"proposal-{{code}}"`), so each send gets its own.
+- **Fill, exactly.** On the parsed card, never on JSON text: each string leaf
+  has its `{{…}}` replaced once, left to right, and the inserted text is never
+  scanned again, so a var holding `{{code}}`, `$each` or a quote is just text.
+  `{"$each": "<list var>", "node": {…}}` may appear only in the template's own
+  node arrays and becomes one node per item, with `{{item.<field>}}` inside. A
+  list item must be an object of strings with exactly the declared fields.
+  Every var's text is NFKC-normalized, and control and format characters
+  (`\p{Cc}`, `\p{Cf}`, U+0085, U+2028, U+2029) are refused, before
+  `maxLength` and `pattern` see it, so a zero-width or full-width look-alike
+  can't slip past a pattern. An
+  unknown, missing, over-long or non-matching var refuses the fill. No
+  conditions or expressions. The result is validated like any card, so a
+  template can't produce a card a hand-written one couldn't.
+- **Tools.** `clawcards_send`, `_update` and `_validate` take either `card` or
+  `template` + `vars`. New tool `clawcards_template`: `list` (names,
+  descriptions, vars, pinned), `show`, `save` (checked by filling it with each
+  var's `example`), `delete`.
+- **Where they live.** Saved ones in the plugin's state store. Config
+  `pinnedTemplates` lists operator templates as `{path, sha256}`: the plugin
+  loads each only if the file's hash matches, else it isn't offered and a
+  warning is logged. `save` and `delete` refuse a pinned name. Pinning guards
+  against mistakes and look-alikes, not against an agent that can already
+  edit the gateway's config.
+- **Answers say where a card came from, per version.** Each recorded version
+  keeps the template name and whether it was pinned. An update filled from the
+  same pinned template keeps both; any other update clears them. The answer's
+  facts gain `"template": "<name>"` and `"pinned": true` for the version that
+  was tapped. An operator's rules can then trust a tap on a pinned template
+  (an approval) more than one on a card drawn freehand. Both come from our
+  record, never the payload.
+- **Tests.** Injection cases (quotes, nested `{{}}`, `$each` in a var), list
+  items with extra or non-string fields, `max`, `maxLength`, `pattern`, a
+  pinned file with the wrong hash, `save` over a pinned name, and a freehand
+  update clearing `pinned` on that version only.
+- **Skill.** A "Templates" section: list before drawing; save a shape you'll
+  send again; update a saved one rather than forking it.
 
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.

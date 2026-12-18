@@ -1,17 +1,19 @@
-// The agent's tools: clawcards_validate, clawcards_send, clawcards_update.
+// The agent's tools: clawcards_validate, clawcards_send, clawcards_update and
+// clawcards_template.
 // Expected failures (a bad card, an unknown id, a chat that isn't allowed)
 // come back as { ok: false } with a message saying what to fix, so the model
 // can correct itself; only bugs throw.
 
-import { cardVersion } from "./answers.ts";
+import { cardVersion, fingerprint } from "./answers.ts";
 import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./card.ts";
 import type { Config } from "./config.ts";
 import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
 import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
+import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type Template } from "./templates.ts";
 
-export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update"] as const;
+export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update", "clawcards_template"] as const;
 
 /** How long a send can take, with a margin. */
 export const sendingMs = (config: Config) => config.sendTimeoutMs + 120_000;
@@ -21,6 +23,12 @@ export type ToolDeps = {
   config: Config | null;
   configProblems: string[];
   store: () => KeyedStore<SentCard>;
+  /** Templates the agent saved. */
+  templates: () => KeyedStore<Template>;
+  /** The operator's pinned templates, checked against their hashes, as they are now. */
+  pinned: () => Map<string, Template>;
+  /** Names the operator pinned, usable or not: never the agent's to take. */
+  reserved: () => Set<string>;
   imsg: () => Imsg;
   logger: PluginLogger;
   /** Whether answers to cards can reach an agent here. */
@@ -38,8 +46,14 @@ const fail = (text: string, extra: Record<string, unknown> = {}) => result(text,
 
 const cardParam = {
   type: "object",
-  description: "The card JSON (v2). See the clawcards skill for how to write one.",
+  description: "The card JSON (v2). See the clawcards skill for how to write one. Or give `template` and `vars` instead.",
 };
+const templateParam = { type: "string", description: "A saved template's name (clawcards_template list), instead of `card`." };
+const varsParam = { type: "object", description: "The template's vars: each name to its text, or a list var to its items." };
+const cardOrTemplate = { card: cardParam, template: templateParam, vars: varsParam };
+
+/** Where a version came from, as recorded with it. */
+type Made = { template?: string; pinned?: true };
 
 function problemsText(errors: string[]): string {
   const shown = errors.slice(0, 12).map((e) => `- ${e}`).join("\n");
@@ -112,6 +126,23 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   const notConfigured = () =>
     fail(`ClawCards isn't configured yet, so it can't send: ${deps.configProblems.join("; ")}. Then restart the gateway.`);
 
+  /** The card these params give, filled from a template if they name one, and where it came from. */
+  async function cardFrom(params: unknown): Promise<{ card: unknown; made: Made } | ToolResult<Details>> {
+    const p = (params ?? {}) as { card?: unknown; template?: unknown; vars?: unknown };
+    if (p.template === undefined) {
+      if (p.vars !== undefined) return fail("`vars` goes with `template`.");
+      if (p.card === undefined) return fail("Give the `card`, or a `template` and its `vars`.");
+      return { card: p.card, made: {} };
+    }
+    if (p.card !== undefined) return fail("Give either `card` or `template`, not both.");
+    if (typeof p.template !== "string") return fail("`template` is a saved template's name.");
+    const found = await findTemplate(p.template, deps.pinned(), deps.templates(), deps.reserved());
+    if (!found) return fail(`No template is named "${p.template}". Use clawcards_template list to see them.`);
+    const filled = fillTemplate(found.template, p.vars, now() / 1000);
+    if (!filled.ok) return fail(`The vars don't fit template "${p.template}":\n${filled.errors.map((e) => `- ${e}`).join("\n")}`, { errors: filled.errors });
+    return { card: filled.card, made: { template: found.template.name, ...(found.pinned ? { pinned: true as const } : {}) } };
+  }
+
   return (ctx: ToolContext): AgentTool[] => {
     const validate: AgentTool = {
       name: "clawcards_validate",
@@ -119,9 +150,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       description:
         "Check a ClawCards card without sending it: every problem with its path, or the packed size. " +
         "clawcards_send runs the same check, so use this while drafting.",
-      parameters: { type: "object", additionalProperties: false, required: ["card"], properties: { card: cardParam } },
+      parameters: { type: "object", additionalProperties: false, properties: cardOrTemplate },
       async execute(_id, params) {
-        const packed = pack((params as { card?: unknown }).card);
+        const given = await cardFrom(params);
+        if (isFailure(given)) return given;
+        const packed = pack(given.card);
         if (isFailure(packed)) return packed;
         const compressed = packed.url.startsWith(DEFLATE);
         return result(
@@ -143,9 +176,8 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       parameters: {
         type: "object",
         additionalProperties: false,
-        required: ["card"],
         properties: {
-          card: cardParam,
+          ...cardOrTemplate,
           chat: {
             type: "string",
             description: "Chat to send to, if not the current iMessage conversation: a handle, chat_guid:…, chat_identifier:… or chat_id:…. Must be in the plugin's recipients.",
@@ -153,10 +185,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         },
       },
       async execute(_id, params, signal) {
-        const p = params as { card?: unknown; chat?: unknown };
+        const p = params as { chat?: unknown };
         if (!deps.config) return notConfigured();
         const config = deps.config;
-        const packed = pack(p.card);
+        const given = await cardFrom(params);
+        if (isFailure(given)) return given;
+        const packed = pack(given.card);
         if (isFailure(packed)) return packed;
         const card = packed.card;
 
@@ -177,7 +211,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           return fail("No chat to send to: this conversation isn't iMessage. Pass `chat` (one of the plugin's recipients).");
         }
 
-        const first = cardVersion(card, 0);
+        const first: CardVersion = { ...cardVersion(card, 0), ...given.made };
         const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers);
         if (dead) return fail(dead);
 
@@ -187,6 +221,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const record = (status: SentCard["status"], guid = "", session = ""): SentCard => storable({
             cardId: card.id, status, chat: target.raw, chatKey: target.key, guid, session,
             summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey,
+            ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
             ...(target.key === here?.key ? { deliveryContext: replyRoute(ctx) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
           });
@@ -244,13 +279,16 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       description:
         "Replace a card you sent, in place in the same bubble: live status (queued, 60%, done), or closing a card " +
         "after an answer (\"actions\": [] and a header badge with the outcome). Keep the same `id` and `summary`.",
-      parameters: { type: "object", additionalProperties: false, required: ["card"], properties: { card: cardParam } },
+      parameters: { type: "object", additionalProperties: false, properties: cardOrTemplate },
       async execute(_id, params, signal) {
         if (!deps.config) return notConfigured();
         const config = deps.config;
-        const packed = pack((params as { card?: unknown }).card);
+        const given = await cardFrom(params);
+        if (isFailure(given)) return given;
+        const packed = pack(given.card);
         if (isFailure(packed)) return packed;
-        const card = packed.card;
+        let card = packed.card;
+        let url = packed.url;
 
         return lock(card.id, async () => {
           const store = deps.store();
@@ -275,7 +313,28 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // send: an answer may already have claimed one.
           const versions = prior.versions ?? []; // absent in records from before answers were read
           const number = prior.nextVersion ?? 1;
-          const version = cardVersion(card, number);
+          // A template with ttlMinutes gives each fill a new exp. A retry that
+          // differs from the last version only in exp is that version, so it
+          // can't be answered twice: keep the exp it had.
+          const last = versions.at(-1);
+          if (given.made.template && last?.exp !== undefined && typeof card.exp === "number" && card.exp !== last.exp) {
+            const same = { ...card, exp: last.exp };
+            if (fingerprint(same) === last.print) {
+              const repacked = pack(same);
+              if (isFailure(repacked)) return repacked;
+              card = repacked.card;
+              url = repacked.url;
+            }
+          }
+          // Pinned only when filled from the pinned template the card was first
+          // sent from: a pinned fill can't vouch for a card that began freehand
+          // (Messages keeps its first summary) or as another template.
+          const keepsPin = given.made.pinned && prior.origin?.pinned && prior.origin.template === given.made.template;
+          const made: Made = given.made.template ? { template: given.made.template, ...(keepsPin ? { pinned: true as const } : {}) } : {};
+          // A version is trusted for what it was made from, not what came before:
+          // a hand-written update to a pinned template's card isn't pinned. (An
+          // update identical to the last version is that version, as it was.)
+          const version: CardVersion = { ...cardVersion(card, number), ...made };
           const dead = deadButtons(prior, version, config, deps.answers);
           if (dead) return fail(dead);
           const same = versions.at(-1)?.print === version.print;
@@ -285,7 +344,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           await store.register(card.id, next);
           try {
             await deps.imsg().sendBalloon(
-              { target, balloonId: config.balloonId, url: packed.url, summary: card.summary, session: prior.session, replaceGuid: prior.guid },
+              { target, balloonId: config.balloonId, url, summary: card.summary, session: prior.session, replaceGuid: prior.guid },
               signal,
             );
           } catch (e) {
@@ -306,6 +365,71 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       },
     };
 
-    return [validate, send, update];
+    const template: AgentTool = {
+      name: "clawcards_template",
+      label: "ClawCards templates",
+      description:
+        "Card templates, so a shape you send again isn't drawn from scratch: `list` them before drawing a card, " +
+        "`show` one, `save` a card you'll send again with {{slots}} (saving a name you saved replaces it), or `delete` one. " +
+        "Then send with clawcards_send's `template` and `vars`. Pinned templates are the owner's and can't be changed.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: { type: "string", enum: ["list", "show", "save", "delete"] },
+          name: { type: "string", description: "For show and delete." },
+          template: {
+            type: "object",
+            description:
+              "For save: {name, description, vars: [{name, type: \"text\"|\"list\", required?, description?, example, maxLength?, pattern?, max?, fields?}], ttlMinutes?, card}. " +
+              "Strings in card may hold {{var}}; a node list may hold {\"$each\": \"<list var>\", \"node\": {…{{item.<field>}}…}}.",
+          },
+        },
+      },
+      async execute(_id, params) {
+        const p = params as { action?: unknown; name?: unknown; template?: unknown };
+        const saved = deps.templates();
+        const pinned = deps.pinned();
+        const reserved = deps.reserved();
+        if (p.action === "list") {
+          const mine = (await saved.entries()).map((e) => e.value).filter((t) => !pinned.has(t.name) && !reserved.has(t.name));
+          const all = [...[...pinned.values()].map((t) => ({ t, pinned: true })), ...mine.map((t) => ({ t, pinned: false }))];
+          if (!all.length) return result("No templates yet. Save one with action \"save\" when you'll send a card shape again.", { ok: true, templates: [] });
+          const templates = all.map(({ t, pinned }) => ({
+            name: t.name, description: t.description, pinned,
+            vars: t.vars.map((v) => ({ name: v.name, type: v.type, ...(v.required ? { required: true } : {}), ...(v.description ? { description: v.description } : {}) })),
+          }));
+          const lines = templates.map((t) => `- ${t.name}${t.pinned ? " (pinned)" : ""}: ${t.description} [${t.vars.map((v) => v.name).join(", ")}]`);
+          return result(`${templates.length} template${templates.length === 1 ? "" : "s"}:\n${lines.join("\n")}`, { ok: true, templates });
+        }
+        if (p.action === "show" || p.action === "delete") {
+          if (typeof p.name !== "string") return fail("Give the template's `name`.");
+          const found = await findTemplate(p.name, pinned, saved, reserved);
+          if (!found) return fail(`No template is named "${p.name}". Use action "list" to see them.`);
+          if (p.action === "show") {
+            return result(JSON.stringify(found.template, null, 1), { ok: true, pinned: found.pinned, template: found.template });
+          }
+          if (found.pinned) return fail(`"${p.name}" is pinned by the owner and can't be deleted.`);
+          await saved.delete(p.name);
+          return result(`Deleted template "${p.name}".`, { ok: true });
+        }
+        if (p.action === "save") {
+          const t = p.template;
+          const errors = templateErrors(t);
+          if (errors.length) return fail(problemsText(errors).replace("The card has", "The template has"), { errors });
+          const tpl = t as Template;
+          if (pinned.has(tpl.name) || reserved.has(tpl.name)) return fail(`"${tpl.name}" is a pinned template; save yours under another name.`);
+          if (Buffer.byteLength(JSON.stringify(tpl)) > MAX_TEMPLATE_BYTES) return fail(`The template is over ${MAX_TEMPLATE_BYTES / 1024} KiB.`);
+          const unusable = fillErrors(tpl, now() / 1000);
+          if (unusable.length) return fail(`The template can't be used as it is:\n${unusable.map((e) => `- ${e}`).join("\n")}`, { errors: unusable });
+          await saved.register(tpl.name, storable(tpl));
+          return result(`Saved template "${tpl.name}". Send it with clawcards_send {"template": "${tpl.name}", "vars": {…}}.`, { ok: true });
+        }
+        return fail('`action` must be "list", "show", "save" or "delete".');
+      },
+    };
+
+    return [validate, send, update, template];
   };
 }

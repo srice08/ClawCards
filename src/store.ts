@@ -14,6 +14,9 @@ export type CardVersion = {
   inputs: string[];
   /** Answers sent after this don't count. Seconds since 1970. */
   exp?: number;
+  /** The template this version was filled from, if any, and whether it was the operator's pinned one. */
+  template?: string;
+  pinned?: true;
 };
 
 export type SentCard = {
@@ -27,6 +30,8 @@ export type SentCard = {
   guid: string;
   session: string;
   summary: string;
+  /** The template the card was first sent from: an update stays pinned only if it's filled from this one. */
+  origin?: { template: string; pinned?: true };
   /** Who sent it: answers wake this session, and only this agent may update it. */
   agentId?: string;
   sessionKey?: string;

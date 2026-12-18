@@ -21,6 +21,8 @@ export type Config = {
   owners: string[];
   chatDbPath: string;
   pollMs: number;
+  /** The operator's templates: offered only while each file's sha256 matches. */
+  pinnedTemplates: { path: string; sha256: string }[];
 };
 
 export type ParsedConfig = { ok: true; config: Config } | { ok: false; problems: string[] };
@@ -68,6 +70,14 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
     problems.push(`${where}.pollSeconds must be a number from 1 to 60`);
   }
 
+  const pinned = c.pinnedTemplates ?? [];
+  const pinnedOk = Array.isArray(pinned) && pinned.every((t) =>
+    typeof t === "object" && t !== null && !Array.isArray(t) &&
+    Object.keys(t).sort().join() === "path,sha256" &&
+    typeof (t as { path: unknown }).path === "string" && (t as { path: string }).path.trim() !== "" &&
+    typeof (t as { sha256: unknown }).sha256 === "string" && /^[0-9a-fA-F]{64}$/.test((t as { sha256: string }).sha256));
+  if (!pinnedOk) problems.push(`${where}.pinnedTemplates must be a list of {"path": "<file>", "sha256": "<64 hex digits>"}`);
+
   if (problems.length) return { ok: false, problems };
   return {
     ok: true,
@@ -79,6 +89,7 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
       owners: (owners as string[]).map((o) => o.trim()),
       chatDbPath: (str("chatDbPath") || "~/Library/Messages/chat.db").replace(/^~(?=\/)/, () => homedir()),
       pollMs: (poll as number) * 1000,
+      pinnedTemplates: (pinned as { path: string; sha256: string }[]).map((t) => ({ path: t.path.trim(), sha256: t.sha256.toLowerCase() })),
     },
   };
 }
@@ -116,5 +127,18 @@ export const configSchema = {
     },
     chatDbPath: { type: "string", description: "Messages' database, read for answers. Default ~/Library/Messages/chat.db." },
     pollSeconds: { type: "number", minimum: 1, maximum: 60, description: "How often to look for answers. Default 2." },
+    pinnedTemplates: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "sha256"],
+        properties: {
+          path: { type: "string", description: "A template file (JSON)." },
+          sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "The file's sha256; the template is offered only while it matches." },
+        },
+      },
+      description: "The operator's card templates. The agent can use them but not change or delete them, and answers to their cards say so.",
+    },
   },
 } as const;
