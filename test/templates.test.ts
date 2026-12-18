@@ -64,7 +64,7 @@ describe("template shape", () => {
     const t = unpinned();
     t.vars.push({ name: "constructor", type: "text", required: false, example: "x" });
     t.card.footer = "{{constructor}}";
-    const r = fillTemplate(t, { code: "K7QM", summary: "s", changes: [] }, NOW);
+    const r = fillTemplate(t, { code: "K7QM", summary: "s", changes: [{ what: "SY 101", change: "x" }] }, NOW);
     assert.ok(r.ok, r.ok ? "" : r.errors.join());
     assert.equal(r.card.footer, "");
   });
@@ -123,6 +123,7 @@ describe("filling", () => {
     assert.match(errorsOf(fill({ ...good, changes: [{ what: "SY 101", change: "x", node: {} }] })), /exactly the fields/);
     assert.match(errorsOf(fill({ ...good, changes: [{ what: "SY 101", change: { $each: "x" } }] })), /\.change must be text/);
     assert.match(errorsOf(fill({ ...good, changes: ["SY 101"] })), /exactly the fields/);
+    assert.match(errorsOf(fill({ ...good, changes: [] })), /"changes" is required: give at least one item/);
     const four = Array.from({ length: 4 }, (_, i) => ({ what: `SY 10${i}`, change: "x" }));
     assert.match(errorsOf(fill({ ...good, changes: four })), /has 4 items; at most 3/);
   });

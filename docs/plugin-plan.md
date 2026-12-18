@@ -218,7 +218,8 @@ skill's "Templates" section. A claw sends the same shapes again and again
 time costs tokens and drifts. A template is a saved card with slots:
 
 - **Shape.** A v2 card whose strings may hold `{{name}}`, plus a `vars` list:
-  `name`, `type` (`text` | `list`), `required`, `description`, `example`, and
+  `name`, `type` (`text` | `list`), `required` (a list: at least one item),
+  `description`, `example`, and
   optional `maxLength` and `pattern` (a text var, or each field of a list
   item; a full match, compiled as `new RegExp(p, "u")`) and `max` (items in
   a list). A template may set `ttlMinutes`: the
