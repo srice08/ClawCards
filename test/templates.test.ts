@@ -1,13 +1,13 @@
 // Templates on their own: shape checks, filling, and loading pinned files.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { cardErrors } from "../src/card.ts";
-import { exampleVars, fillTemplate, loadPinned, templateErrors } from "../src/templates.ts";
-import { approval } from "./template-fixture.ts";
+import { exampleVars, fillErrors, fillTemplate, loadPinned, templateErrors } from "../src/templates.ts";
+import { approval, unpinned } from "./template-fixture.ts";
 
 const NOW = 1_800_000_000;
 const fill = (vars: unknown, t = approval()) => fillTemplate(t, vars, NOW);
@@ -16,7 +16,9 @@ const errorsOf = (r: ReturnType<typeof fill>) => (r.ok ? [] : r.errors).join("\n
 
 describe("template shape", () => {
   test("the example template is valid and fills to a valid card", () => {
-    assert.deepEqual(templateErrors(approval()), []);
+    assert.deepEqual(templateErrors(approval(), { pinned: true }), []);
+    assert.deepEqual(templateErrors(unpinned()), []);
+    assert.deepEqual(fillErrors(approval(), NOW), []);
     const r = fill(exampleVars(approval()));
     assert.ok(r.ok);
     assert.deepEqual(cardErrors(r.card), []);
@@ -29,7 +31,7 @@ describe("template shape", () => {
     (t.card.body as unknown[]).push({ $each: "changes", node: { type: "kv", key: "{{item.when}}", value: "x" } });
     t.vars.push({ name: "bad", type: "text", pattern: "(", example: "x" });
     t.vars.push({ name: "code", type: "text", example: "K7QM" });
-    const errors = templateErrors(t).join("\n");
+    const errors = templateErrors(t, { pinned: true }).join("\n");
     for (const want of [
       "{{nope}} isn't a declared var",
       "{{changes}} is a list: use it with $each",
@@ -39,6 +41,32 @@ describe("template shape", () => {
       "vars[3].pattern isn't a valid regular expression",
       `"code" is declared twice`,
     ]) assert.ok(errors.includes(want), `${want}\n--- got:\n${errors}`);
+  });
+
+  test("only a pinned template may have a pattern, and not a huge one", () => {
+    const errors = templateErrors(approval()).join("\n");
+    assert.match(errors, /vars\[0\]\.pattern is only for the owner's pinned templates/);
+    assert.match(errors, /vars\[2\]\.fields\[0\]\.pattern is only for/);
+    const t = approval();
+    t.vars[0]!.pattern = "a".repeat(301);
+    assert.match(templateErrors(t, { pinned: true }).join("\n"), /at most 300 characters/);
+  });
+
+  test("a template must work with only its required vars too", () => {
+    const t = unpinned();
+    t.vars.push({ name: "slug", type: "text", required: false, example: "x" });
+    t.card.id = "{{slug}}";
+    assert.deepEqual(templateErrors(t), []);
+    assert.match(fillErrors(t, NOW).join("\n"), /only its required vars, it doesn't make a valid card: .*id/);
+  });
+
+  test("an optional var named like an object method can be left out", () => {
+    const t = unpinned();
+    t.vars.push({ name: "constructor", type: "text", required: false, example: "x" });
+    t.card.footer = "{{constructor}}";
+    const r = fillTemplate(t, { code: "K7QM", summary: "s", changes: [] }, NOW);
+    assert.ok(r.ok, r.ok ? "" : r.errors.join());
+    assert.equal(r.card.footer, "");
   });
 
   test("an $each must be exactly {$each, node}, in a node list, and not nested", () => {
@@ -126,8 +154,11 @@ describe("filling", () => {
 
 describe("pinned templates", () => {
   const dir = mkdtempSync(join(tmpdir(), "clawcards-pinned-"));
+  let n = 0;
   const write = (name: string, body: string) => {
-    const path = join(dir, name);
+    const sub = join(dir, String(n++));
+    mkdirSync(sub);
+    const path = join(sub, name);
     writeFileSync(path, body);
     return { path, sha256: createHash("sha256").update(body).digest("hex") };
   };
@@ -143,13 +174,19 @@ describe("pinned templates", () => {
 
   test("skips unreadable, non-JSON, invalid and duplicate files", () => {
     const warnings: string[] = [];
-    const a = write("a.json", JSON.stringify(approval()));
-    const b = write("b.json", JSON.stringify({ ...approval(), description: "again" }));
+    const a = write("approval.json", JSON.stringify(approval()));
+    const b = write("approval.json", JSON.stringify({ ...approval(), description: "again" }));
     const bad = write("bad.json", "{");
     const invalid = write("invalid.json", JSON.stringify({ name: "x" }));
-    const got = loadPinned([a, b, bad, invalid, { path: join(dir, "missing.json"), sha256: "0".repeat(64) }], (m) => warnings.push(m));
+    const misnamed = write("other.json", JSON.stringify(approval()));
+    const broken = approval();
+    delete (broken.card as Record<string, unknown>).minRenderer;
+    const unusable = write("approval.json", JSON.stringify(broken));
+    const got = loadPinned([a, b, bad, invalid, misnamed, unusable, { path: join(dir, "missing.json"), sha256: "0".repeat(64) }], (m) => warnings.push(m));
     assert.equal(got.size, 0);
     const text = warnings.join("\n");
-    for (const want of ["neither is offered", "isn't JSON", "isn't a valid template", "can't be read"]) assert.ok(text.includes(want), want);
+    for (const want of ["neither is offered", "isn't JSON", "isn't a valid template", "can't be read", "must be named approval.json", "doesn't make a valid card"]) {
+      assert.ok(text.includes(want), want);
+    }
   });
 });

@@ -30,6 +30,8 @@ export type SentCard = {
   guid: string;
   session: string;
   summary: string;
+  /** The template the card was first sent from: an update stays pinned only if it's filled from this one. */
+  origin?: { template: string; pinned?: true };
   /** Who sent it: answers wake this session, and only this agent may update it. */
   agentId?: string;
   sessionKey?: string;

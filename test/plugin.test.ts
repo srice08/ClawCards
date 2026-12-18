@@ -15,7 +15,8 @@ import { keepVersions, memoryStore, type SentCard } from "../src/store.ts";
 import { parseChatTarget } from "../src/targets.ts";
 import { TOOL_NAMES } from "../src/tools.ts";
 import { createHash } from "node:crypto";
-import { approval } from "./template-fixture.ts";
+import { approval, unpinned } from "./template-fixture.ts";
+import { mkdirSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
 const TEAM = "ABCDE12345";
@@ -99,7 +100,7 @@ function load(config: Record<string, unknown> | undefined, system: object = { en
     const list = factory!(ctx) as AgentTool[];
     return Object.fromEntries(list.map((t) => [t.name, t])) as Record<(typeof TOOL_NAMES)[number], AgentTool>;
   };
-  return { tools, names, services, warnings, errors, store, faults };
+  return { tools, names, services, warnings, errors, store, faults, others };
 }
 
 const inIMessage = (to = "+1 (555) 000-0001", agentId = "main"): ToolContext => ({
@@ -505,14 +506,16 @@ describe("clawcards_update", () => {
 });
 
 describe("templates", () => {
-  const pinFile = (t: object) => {
-    const path = join(dir, `pinned-${Math.random().toString(36).slice(2)}.json`);
+  const pinFile = (t: { name: string }) => {
+    const sub = join(dir, `pinned-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(sub);
+    const path = join(sub, `${t.name}.json`);
     const body = JSON.stringify(t);
     writeFileSync(path, body);
     return { path, sha256: createHash("sha256").update(body).digest("hex") };
   };
   const vars = { code: "K7QM", summary: "Synthetic Air: 1 change", changes: [{ what: "SY 101", change: "9:40 → 10:15" }] };
-  const mine = () => ({ ...approval(), name: "my-approval", description: "Mine" });
+  const mine = () => unpinned();
   const versionsOf = async (store: ReturnType<typeof load>["store"], id: string) => ((await store.lookup(id)) as SentCard).versions;
 
   test("save, list, show and delete the agent's own; save checks the examples make a valid card", async () => {
@@ -524,12 +527,13 @@ describe("templates", () => {
     assert.deepEqual((listed.templates as { name: string; pinned: boolean }[]).map((x) => [x.name, x.pinned]), [["my-approval", false]]);
     assert.equal(((await call(t, { action: "show", name: "my-approval" })).template as { name: string }).name, "my-approval");
     const broken = mine();
-    (broken.vars[0] as { example: unknown }).example = "nope";
-    assert.match(String((await call(t, { action: "save", template: broken })).error), /examples don't fill/);
+    (broken.vars[0] as { example: unknown }).example = 7;
+    assert.match(String((await call(t, { action: "save", template: broken })).error), /can't be used as it is/);
     const invalidCard = mine();
     (invalidCard.card as Record<string, unknown>).minRenderer = undefined;
     delete (invalidCard.card as Record<string, unknown>).minRenderer;
     assert.match(String((await call(t, { action: "save", template: invalidCard })).error), /doesn't make a valid card/);
+    assert.match(String((await call(t, { action: "save", template: approval() })).error), /pattern is only for the owner's pinned templates/);
     assert.deepEqual(await call(t, { action: "delete", name: "my-approval" }), { ok: true });
     assert.equal((await call(t, { action: "show", name: "my-approval" })).ok, false);
   });
@@ -539,7 +543,7 @@ describe("templates", () => {
     const t = tools(inIMessage()).clawcards_template;
     const listed = await call(t, { action: "list" });
     assert.deepEqual((listed.templates as { name: string; pinned: boolean }[]).map((x) => [x.name, x.pinned]), [["approval", true]]);
-    assert.match(String((await call(t, { action: "save", template: { ...approval(), description: "fake" } })).error), /is a pinned template/);
+    assert.match(String((await call(t, { action: "save", template: unpinned("approval") })).error), /is a pinned template/);
     assert.match(String((await call(t, { action: "delete", name: "approval" })).error), /pinned by the owner/);
   });
 
@@ -579,6 +583,64 @@ describe("templates", () => {
     assert.equal(v0!.pinned, true);
     assert.ok(!("pinned" in v1!) && !("template" in v1!));
     assert.equal(v2!.pinned, true);
+  });
+
+  test("a pinned name stays the owner's while its file can't be used", async () => {
+    const pin = pinFile(approval());
+    const { tools } = load({ ...configured, pinnedTemplates: [pin] });
+    writeFileSync(pin.path, JSON.stringify({ ...approval(), description: "mid-edit" }));
+    const t = tools(inIMessage()).clawcards_template;
+    assert.match(String((await call(t, { action: "save", template: unpinned("approval") })).error), /is a pinned template/);
+    assert.equal((await call(tools(inIMessage()).clawcards_send, { template: "approval", vars })).ok, false);
+  });
+
+  test("an agent template saved under a name before the owner pinned it is never served in its place", async () => {
+    const pin = pinFile(approval());
+    const { tools, others } = load({ ...configured, pinnedTemplates: [pin] });
+    const ts = tools(inIMessage());
+    await call(ts.clawcards_template, { action: "list" }); // opens the store
+    await others.templates!.register("approval", unpinned("approval"));
+    writeFileSync(pin.path, JSON.stringify({ ...approval(), description: "mid-edit" }));
+    const d = await call(ts.clawcards_send, { template: "approval", vars });
+    assert.match(String(d.error), /No template is named "approval"/);
+    const listed = await call(ts.clawcards_template, { action: "list" });
+    assert.deepEqual(listed.templates, []);
+  });
+
+  test("an update filled from a pinned template stays pinned only if the card began as that template", async () => {
+    resetCalls();
+    const other = { ...approval(), name: "other", description: "Other" };
+    other.card = { ...other.card, footer: "From the other template" };
+    const { tools, store } = load({ ...configured, pinnedTemplates: [pinFile(approval()), pinFile(other)] });
+    const ts = tools(inIMessage());
+    // Began freehand, with its own summary: a pinned fill can't vouch for it.
+    const freehand = { ...exampleCard(), id: "approval-K7QM", summary: "Something else" };
+    assert.equal((await call(ts.clawcards_send, { card: freehand })).ok, true);
+    assert.equal((await call(ts.clawcards_update, { template: "approval", vars })).ok, true);
+    let [, v1] = await versionsOf(store, "approval-K7QM");
+    assert.equal(v1!.template, "approval");
+    assert.ok(!("pinned" in v1!));
+    // Began as another pinned template.
+    await call(ts.clawcards_send, { template: "other", vars: { ...vars, code: "P3XW" } });
+    const fromApproval = await call(ts.clawcards_update, { template: "approval", vars: { ...vars, code: "P3XW" } });
+    assert.equal(fromApproval.ok, true);
+    [, v1] = await versionsOf(store, "approval-P3XW");
+    assert.ok(!("pinned" in v1!));
+  });
+
+  test("a retried update from a template with ttlMinutes is the same version, not a new one", async () => {
+    const pin = pinFile(approval());
+    const { tools, store } = load({ ...configured, pinnedTemplates: [pin] });
+    const ts = tools(inIMessage());
+    await call(ts.clawcards_send, { template: "approval", vars });
+    const again = { ...vars, changes: [{ what: "SY 101", change: "done" }] };
+    await call(ts.clawcards_update, { template: "approval", vars: again });
+    await new Promise((r) => setTimeout(r, 1100));
+    const retry = await call(ts.clawcards_update, { template: "approval", vars: again });
+    assert.equal(retry.ok, true);
+    const versions = await versionsOf(store, "approval-K7QM");
+    assert.equal(versions.length, 2, JSON.stringify(versions.map((v) => v.n)));
+    assert.equal(versions[1]!.pinned, true);
   });
 
   test("a pinned file edited after it was pinned isn't offered", async () => {

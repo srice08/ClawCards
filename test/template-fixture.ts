@@ -30,3 +30,15 @@ export const approval = (): Template => ({
     ],
   },
 });
+
+/** The same template as an agent may save it: no patterns (those are for pinned ones). */
+export const unpinned = (name = "my-approval"): Template => {
+  const t = approval();
+  t.name = name;
+  t.description = "Mine";
+  for (const v of t.vars) {
+    delete v.pattern;
+    for (const f of v.fields ?? []) delete f.pattern;
+  }
+  return t;
+};

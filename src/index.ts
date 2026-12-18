@@ -10,7 +10,7 @@ import { openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
 import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
-import { loadPinned, TEMPLATES, type Template } from "./templates.ts";
+import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
 import { createWatcher } from "./watcher.ts";
 
 export const PLUGIN_ID = "clawcards";
@@ -47,6 +47,7 @@ const plugin = {
         store: cards,
         templates: () => (saved ??= openStore<Template>(api.runtime.state, TEMPLATES)),
         pinned: () => loadPinned(parsed.ok ? parsed.config.pinnedTemplates : [], warnOnce),
+        reserved: () => pinnedNames(parsed.ok ? parsed.config.pinnedTemplates : []),
         imsg: () => {
           if (!parsed.ok) throw new Error("unreachable: tools check the config first");
           return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));

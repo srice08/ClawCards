@@ -7,6 +7,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { basename } from "node:path";
+import { CardError, cardErrors, cardUrl } from "./card.ts";
 import type { KeyedStore } from "./host.ts";
 
 export type FieldSpec = { name: string; maxLength?: number; pattern?: string };
@@ -53,14 +55,19 @@ function fullMatch(pattern: string): RegExp {
   return new RegExp(`^(?:${pattern})$`, "u");
 }
 
-function fieldErrors(f: unknown, where: string, allowed: Set<string>): string[] {
+const MAX_PATTERN = 300;
+
+function fieldErrors(f: unknown, where: string, allowed: Set<string>, pinned: boolean): string[] {
   if (!isObject(f)) return [`${where} must be an object`];
   const errors: string[] = [];
   for (const k of keys(f)) if (!allowed.has(k)) errors.push(`${where} has unknown key "${k}"`);
   if (typeof f.name !== "string" || !VAR.test(f.name)) errors.push(`${where}.name must be a name like "summary" (letters, digits, _)`);
   if (f.maxLength !== undefined && !(Number.isInteger(f.maxLength) && (f.maxLength as number) > 0)) errors.push(`${where}.maxLength must be a positive whole number`);
   if (f.pattern !== undefined) {
-    if (typeof f.pattern !== "string") errors.push(`${where}.pattern must be a string`);
+    // A pattern runs on the gateway's thread: only the operator's own, reviewed
+    // templates may have one, so an agent can't save a regex that hangs it.
+    if (!pinned) errors.push(`${where}.pattern is only for the owner's pinned templates; use maxLength`);
+    else if (typeof f.pattern !== "string" || f.pattern.length > MAX_PATTERN) errors.push(`${where}.pattern must be a string of at most ${MAX_PATTERN} characters`);
     else {
       try {
         fullMatch(f.pattern);
@@ -105,7 +112,7 @@ function slots(x: unknown, inEach: boolean, out: { slot: string; inEach: boolean
 }
 
 /** What's wrong with a template's own shape. Filling it is checked separately. */
-export function templateErrors(t: unknown): string[] {
+export function templateErrors(t: unknown, { pinned = false } = {}): string[] {
   if (!isObject(t)) return ["the template must be an object"];
   const errors: string[] = [];
   for (const k of keys(t)) if (!TEMPLATE_KEYS.has(k)) errors.push(`unknown key "${k}"`);
@@ -120,7 +127,7 @@ export function templateErrors(t: unknown): string[] {
   const vars = new Map<string, Json>();
   t.vars.forEach((v, i) => {
     const where = `vars[${i}]`;
-    errors.push(...fieldErrors(v, where, VAR_KEYS));
+    errors.push(...fieldErrors(v, where, VAR_KEYS, pinned));
     if (!isObject(v)) return;
     if (typeof v.name === "string") {
       if (vars.has(v.name)) errors.push(`${where}: "${v.name}" is declared twice`);
@@ -137,7 +144,7 @@ export function templateErrors(t: unknown): string[] {
       else {
         const seen = new Set<string>();
         v.fields.forEach((f, j) => {
-          errors.push(...fieldErrors(f, `${where}.fields[${j}]`, FIELD_KEYS));
+          errors.push(...fieldErrors(f, `${where}.fields[${j}]`, FIELD_KEYS, pinned));
           if (isObject(f) && typeof f.name === "string") {
             if (seen.has(f.name)) errors.push(`${where}.fields[${j}]: "${f.name}" is declared twice`);
             seen.add(f.name);
@@ -218,7 +225,7 @@ export function fillTemplate(t: Template, given: unknown, nowSeconds: number): F
   const text = new Map<string, string>();
   const lists = new Map<string, Record<string, string>[]>();
   for (const v of t.vars) {
-    const value = raw[v.name];
+    const value = Object.hasOwn(raw, v.name) ? raw[v.name] : undefined;
     if (value === undefined) {
       if (v.required) errors.push(`"${v.name}" is required`);
       continue;
@@ -274,10 +281,41 @@ export function fillTemplate(t: Template, given: unknown, nowSeconds: number): F
   return { ok: true, card };
 }
 
-/** Each var's example, as a fill would take it. */
-export const exampleVars = (t: Template): Json => Object.fromEntries(t.vars.map((v) => [v.name, v.example]));
+/** Each var's example, as a fill would take it; only the required ones if asked. */
+export const exampleVars = (t: Template, requiredOnly = false): Json =>
+  Object.fromEntries(t.vars.filter((v) => !requiredOnly || v.required).map((v) => [v.name, v.example]));
+
+/**
+ * Why a template, valid in shape, can't be used: filled with every example,
+ * and with only the required ones, it must make a card that can be sent.
+ */
+export function fillErrors(t: Template, nowSeconds: number): string[] {
+  const errors: string[] = [];
+  for (const [label, vars] of [["all its examples", exampleVars(t)], ["only its required vars", exampleVars(t, true)]] as const) {
+    const filled = fillTemplate(t, vars, nowSeconds);
+    if (!filled.ok) {
+      errors.push(`filled with ${label}: ${filled.errors.join("; ")}`);
+      continue;
+    }
+    const problems = cardErrors(filled.card);
+    if (typeof filled.card.id === "string" && !/[^\s]/.test(filled.card.id)) problems.push("the card's id comes out blank");
+    if (!problems.length) {
+      try {
+        cardUrl(filled.card);
+      } catch (e) {
+        if (!(e instanceof CardError)) throw e;
+        problems.push(e.message);
+      }
+    }
+    if (problems.length) errors.push(`filled with ${label}, it doesn't make a valid card: ${problems.slice(0, 6).join("; ")}`);
+  }
+  return errors;
+}
 
 export type PinnedSpec = { path: string; sha256: string };
+
+/** A pinned file is <name>.json, so its name is known, and reserved, even when the file can't be used. */
+export const pinnedNames = (specs: PinnedSpec[]): Set<string> => new Set(specs.map((s) => basename(s.path).replace(/\.json$/, "")));
 
 /**
  * The operator's pinned templates, read from disk each time so an edited file
@@ -307,12 +345,17 @@ export function loadPinned(specs: PinnedSpec[], warn: (msg: string) => void, rea
       warn(`clawcards: pinned template ${path} isn't JSON`);
       continue;
     }
-    const errors = templateErrors(t);
+    const errors = templateErrors(t, { pinned: true });
+    if (!errors.length) errors.push(...fillErrors(t as Template, Date.now() / 1000));
     if (errors.length) {
       warn(`clawcards: pinned template ${path} isn't a valid template: ${errors.slice(0, 3).join("; ")}`);
       continue;
     }
     const template = t as Template;
+    if (`${template.name}.json` !== basename(file)) {
+      warn(`clawcards: pinned template ${path} must be named ${template.name}.json`);
+      continue;
+    }
     if (out.has(template.name)) {
       warn(`clawcards: two pinned templates are named "${template.name}"; neither is offered`);
       out.set(template.name, null as unknown as Template);
@@ -324,11 +367,14 @@ export function loadPinned(specs: PinnedSpec[], warn: (msg: string) => void, rea
   return out;
 }
 
-/** Pinned first: a saved template can't take a pinned one's name. */
-export async function findTemplate(name: string, pinned: Map<string, Template>, saved: KeyedStore<Template>): Promise<Offered | undefined> {
+/**
+ * Pinned first. A name the operator pinned is never served from the agent's
+ * own templates, even while the pinned file can't be used.
+ */
+export async function findTemplate(name: string, pinned: Map<string, Template>, saved: KeyedStore<Template>, reserved: Set<string>): Promise<Offered | undefined> {
   const p = pinned.get(name);
   if (p) return { template: p, pinned: true };
-  if (!NAME.test(name)) return undefined;
+  if (!NAME.test(name) || reserved.has(name)) return undefined;
   const s = await saved.lookup(name);
   return s ? { template: s, pinned: false } : undefined;
 }

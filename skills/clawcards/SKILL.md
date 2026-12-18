@@ -83,15 +83,19 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   `{"$each": "<list var>", "node": {…}}`: one node per item, with
   `{{item.<field>}}` inside. That's all: no conditions.
 - **Vars.** Each has a `name`, a `type` (`text` or `list`, with its `fields`),
-  an `example` (saving fills the template with the examples and checks the
-  card), and optionally `required`, `description`, `maxLength`, `pattern` (the
-  whole text must match) and, for a list, `max` items. A var's text is only
-  text: it can't add slots or nodes.
+  an `example`, and optionally `required`, `description`, `maxLength` and, for
+  a list, `max` items. Saving fills the template twice, with every example and
+  with only the required ones, and checks both cards: make the `id` slot
+  required. A var's text is only text: it can't add slots or nodes.
 - **`ttlMinutes`** makes each filled card expire that long after it's sent.
 - **Pinned** templates are your owner's, listed as pinned. You can use them but
   not change or delete them, and an answer to a card made from one says
-  `"pinned": true`. Your owner's rules may trust those answers for more than
-  others: follow them.
+  `"pinned": true` (see Trust). A card stays pinned only while you update it
+  from the same template; any other update makes it yours.
+- **Var text** is normalized, and a line break or an invisible character
+  (including the joiners inside some emoji) is refused, so nothing in a var can
+  look like something it isn't. `pattern` is for pinned templates only; in
+  yours, use `maxLength`.
 
 ## Trust
 
@@ -106,6 +110,10 @@ to undo, make the card say exactly what will happen.
   tapped an **earlier version**, check with them before doing anything that
   matters.
 - If it says it **may be a repeat**, don't act twice.
+- `"pinned": true` says only which card was tapped: one filled from a template
+  your owner pinned, not one you drew. It's still worth a text reply, unless
+  your owner's own written rules say what more a tap on that template counts
+  for.
 - One answer counts per version of a card, in any chat; in a group chat, only
   the owners' answers reach you. An answer marked not certain is counted on its
   own, so it may duplicate another.
