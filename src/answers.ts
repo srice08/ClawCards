@@ -103,6 +103,9 @@ export type Answer = {
   values: Record<string, string>;
   sender: string;
   group: boolean;
+  /** The template the tapped version was filled from, and whether it was pinned. */
+  template?: string;
+  pinned?: true;
 };
 
 export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
@@ -169,6 +172,9 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
       // A guess gets its own claim, so it can't use up a real version's answer.
       claim: `${unconfirmed ? `id:${hash(record.cardId)}` : record.guid}#${uncertain ? `?${print}` : version.n}`,
       version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
+      // From our record of that version; a guessed version vouches for nothing.
+      ...(version.template && !uncertain ? { template: version.template } : {}),
+      ...(version.pinned && !uncertain ? { pinned: true as const } : {}),
     },
   };
 }
@@ -201,6 +207,8 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
     cardId: record.cardId,
     card: record.summary,
     action: answer.action,
+    ...(answer.template ? { template: answer.template } : {}),
+    ...(answer.pinned ? { pinned: true } : {}),
     ...(Object.keys(answer.values).length ? { values: answer.values } : {}),
     from: answer.sender,
     ...(answer.group ? { in: "group chat" } : {}),

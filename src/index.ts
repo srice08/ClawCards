@@ -10,6 +10,7 @@ import { openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
 import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
+import { loadPinned, TEMPLATES, type Template } from "./templates.ts";
 import { createWatcher } from "./watcher.ts";
 
 export const PLUGIN_ID = "clawcards";
@@ -31,12 +32,21 @@ const plugin = {
     // Opened on first use: register stays synchronous and cheap.
     let store: KeyedStore<SentCard> | undefined;
     const cards = () => (store ??= openStore<SentCard>(api.runtime.state, STORE));
+    let saved: KeyedStore<Template> | undefined;
+    const warned = new Set<string>();
+    const warnOnce = (msg: string) => {
+      if (warned.has(msg)) return;
+      warned.add(msg);
+      api.logger.warn(msg);
+    };
     let imsg: Imsg | undefined;
     api.registerTool(
       createToolFactory({
         config: parsed.ok ? parsed.config : null,
         configProblems: parsed.ok ? [] : parsed.problems,
         store: cards,
+        templates: () => (saved ??= openStore<Template>(api.runtime.state, TEMPLATES)),
+        pinned: () => loadPinned(parsed.ok ? parsed.config.pinnedTemplates : [], warnOnce),
         imsg: () => {
           if (!parsed.ok) throw new Error("unreachable: tools check the config first");
           return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));

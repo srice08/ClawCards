@@ -9,16 +9,18 @@ metadata: { "openclaw": { "emoji": "🃏" } }
 A ClawCards card is a small JSON document that the ClawCards app on the
 recipient's iPhone draws inside the Messages thread, with real buttons, chips,
 checklists and fields. A tap comes back to you as a new turn. You design each
-card for the job in front of you: there are no templates, only the components
-below. Compose them for whatever your owner needs.
+card for the job in front of you from the components below, and save the shapes
+you send again as templates.
 
-Three tools:
+Four tools:
 
 - `clawcards_validate`: checks a card and reports every problem by its path, or
   the packed size. Use it while drafting.
 - `clawcards_send`: sends a new card into the iMessage chat you're in (or an
   allowed `chat`). It runs the same check first.
 - `clawcards_update`: replaces a card you sent, in place in the same bubble.
+- `clawcards_template`: lists, shows, saves and deletes card templates. The
+  other three take a `template` and its `vars` in place of a `card`.
 
 ## When to send a card
 
@@ -40,7 +42,8 @@ nothing in a card that you wouldn't put in a text to that chat.
 
 ## The loop
 
-1. **Draft** the card as JSON (anatomy below).
+1. **Draft** the card as JSON (anatomy below), or, if a template fits, fill it
+   (see Templates).
 2. **Validate** with `clawcards_validate` and fix every problem it lists.
 3. **Send** with `clawcards_send`. Don't also send a text: the card's `summary`
    is its text, and a second message lands beside the card. Don't wait for the
@@ -51,7 +54,8 @@ nothing in a card that you wouldn't put in a text to that chat.
    ```text
    [ClawCards] Someone answered a card you sent: they tapped "<label>".
    {"cardId": …, "card": <summary>, "action": {"id", "label", "value"?},
-    "values": {<input name>: <value>}?, "from": <sender>, "in": "group chat"?, "at": <time>}
+    "template": <name>?, "pinned": true?, "values": {<input name>: <value>}?,
+    "from": <sender>, "in": "group chat"?, "at": <time>}
    ```
 
 5. **Act on it**, then **close the card** with `clawcards_update`: the same `id`
@@ -61,6 +65,33 @@ nothing in a card that you wouldn't put in a text to that chat.
 
 For live status, call `clawcards_update` each time the state changes, and close
 it when it's done.
+
+## Templates
+
+A template is a card you saved with `{{slots}}`, so a shape you send again
+(a daily status, an approval, a pick between options) isn't redrawn each time.
+
+- **Look first.** Before drawing a card you may have drawn before, call
+  `clawcards_template` with `"action": "list"`. Send with
+  `{"template": "<name>", "vars": {…}}` instead of `card`.
+- **Save what repeats.** The second time you draw the same shape, save it:
+  `{"action": "save", "template": {"name", "description", "vars", "card"}}`.
+  Saving a name you already saved replaces it: update a template rather than
+  forking a near copy.
+- **Slots.** Any string in `card` may hold `{{var}}`, and the card's `id` should,
+  so each send gets its own (`"status-{{day}}"`). A node list may hold
+  `{"$each": "<list var>", "node": {…}}`: one node per item, with
+  `{{item.<field>}}` inside. That's all: no conditions.
+- **Vars.** Each has a `name`, a `type` (`text` or `list`, with its `fields`),
+  an `example` (saving fills the template with the examples and checks the
+  card), and optionally `required`, `description`, `maxLength`, `pattern` (the
+  whole text must match) and, for a list, `max` items. A var's text is only
+  text: it can't add slots or nodes.
+- **`ttlMinutes`** makes each filled card expire that long after it's sent.
+- **Pinned** templates are your owner's, listed as pinned. You can use them but
+  not change or delete them, and an answer to a card made from one says
+  `"pinned": true`. Your owner's rules may trust those answers for more than
+  others: follow them.
 
 ## Trust
 

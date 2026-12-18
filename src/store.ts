@@ -14,6 +14,9 @@ export type CardVersion = {
   inputs: string[];
   /** Answers sent after this don't count. Seconds since 1970. */
   exp?: number;
+  /** The template this version was filled from, if any, and whether it was the operator's pinned one. */
+  template?: string;
+  pinned?: true;
 };
 
 export type SentCard = {
