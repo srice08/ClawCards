@@ -570,7 +570,7 @@ describe("templates", () => {
     assert.ok(!("pinned" in v!));
   });
 
-  test("an update drawn by hand isn't pinned, even on a pinned template's card; one from the template is", async () => {
+  test("an update drawn by hand isn't pinned, even on a pinned template's card; nor is a changed re-fill", async () => {
     const { tools, store } = load({ ...configured, pinnedTemplates: [pinFile(approval())] });
     const ts = tools(inIMessage());
     await call(ts.clawcards_send, { template: "approval", vars });
@@ -582,7 +582,23 @@ describe("templates", () => {
     const [v0, v1, v2] = await versionsOf(store, "approval-K7QM");
     assert.equal(v0!.pinned, true);
     assert.ok(!("pinned" in v1!) && !("template" in v1!));
-    assert.equal(v2!.pinned, true);
+    assert.equal(v2!.template, "approval");
+    assert.ok(!("pinned" in v2!), "a re-fill showing other changes isn't the card the owner pinned");
+  });
+
+  test("a pinned card re-filled with other vars isn't pinned; re-filled unchanged, it's the same pinned version", async () => {
+    const { tools, store } = load({ ...configured, pinnedTemplates: [pinFile(approval())] });
+    const ts = tools(inIMessage());
+    await call(ts.clawcards_send, { template: "approval", vars: { ...vars, code: "C4QM" } });
+    assert.equal((await call(ts.clawcards_update, { template: "approval", vars: { ...vars, code: "C4QM" } })).ok, true);
+    let versions = await versionsOf(store, "approval-C4QM");
+    assert.equal(versions.length, 1, "an unchanged re-fill is the same version");
+    assert.equal(versions[0]!.pinned, true);
+    const swapped = { ...vars, code: "C4QM", changes: [{ what: "SY 999", change: "cancel" }] };
+    assert.equal((await call(ts.clawcards_update, { template: "approval", vars: swapped })).ok, true);
+    versions = await versionsOf(store, "approval-C4QM");
+    assert.equal(versions.length, 2);
+    assert.ok(!("pinned" in versions[1]!), "other changes under the same code aren't pinned");
   });
 
   test("a pinned name stays the owner's while its file can't be used", async () => {
@@ -640,7 +656,7 @@ describe("templates", () => {
     assert.equal(retry.ok, true);
     const versions = await versionsOf(store, "approval-K7QM");
     assert.equal(versions.length, 2, JSON.stringify(versions.map((v) => v.n)));
-    assert.equal(versions[1]!.pinned, true);
+    assert.ok(!("pinned" in versions[1]!), "other changes: not pinned, and the retry doesn't change that");
   });
 
   test("a pinned file edited after it was pinned isn't offered", async () => {
