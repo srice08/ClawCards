@@ -6,7 +6,7 @@ import { configSchema, parseConfig } from "./config.ts";
 import type { KeyedStore, PluginApi } from "./host.ts";
 import { openStore, sessionEvents } from "./legacy.ts";
 import type { Delivery } from "./answers.ts";
-import { openChatDb } from "./chatdb.ts";
+import { chatGuidFor, openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
 import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
@@ -51,6 +51,10 @@ const plugin = {
         imsg: () => {
           if (!parsed.ok) throw new Error("unreachable: tools check the config first");
           return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));
+        },
+        chatGuid: (rowid) => {
+          if (!parsed.ok) throw new Error("unreachable: tools check the config first");
+          return chatGuidFor(parsed.config.chatDbPath, rowid);
         },
         logger: api.logger,
         answers: events !== null,

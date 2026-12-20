@@ -13,10 +13,12 @@ import plugin from "../src/index.ts";
 import { cardVersion } from "../src/answers.ts";
 import { keepVersions, memoryStore, type SentCard } from "../src/store.ts";
 import { parseChatTarget } from "../src/targets.ts";
-import { TOOL_NAMES } from "../src/tools.ts";
+import { createToolFactory, TOOL_NAMES } from "../src/tools.ts";
+import type { Config } from "../src/config.ts";
 import { createHash } from "node:crypto";
 import { approval, unpinned } from "./template-fixture.ts";
 import { mkdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 const root = new URL("../", import.meta.url);
 const TEAM = "ABCDE12345";
@@ -24,7 +26,9 @@ const BALLOON = `com.apple.messages.MSMessageExtensionBalloonPlugin:${TEAM}:com.
 const exampleCard = () => JSON.parse(readFileSync(new URL("examples/cards/dinner-pick.json", root), "utf8"));
 
 // A fake imsg: logs each call (argv and the URL file's contents) and answers
-// like `imsg send-balloon --json`. FAKE_IMSG_FAIL makes it fail.
+// like `imsg send-balloon --json` or `imsg send-rich --json`. FAKE_IMSG_FAIL
+// makes it fail; FAKE_IMSG_FAIL_CMD fails only that command, and
+// FAKE_IMSG_NOGUID_CMD makes only that one's result unreadable.
 const dir = mkdtempSync(join(tmpdir(), "clawcards-test-"));
 const fakeImsg = join(dir, "imsg");
 const log = join(dir, "calls.jsonl");
@@ -33,9 +37,11 @@ writeFileSync(
   `#!/usr/bin/env node
 const fs = require("node:fs");
 const argv = process.argv.slice(2);
-const urlFile = argv[argv.indexOf("--url-file") + 1];
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, url: fs.readFileSync(urlFile, "utf8") }) + "\\n");
-if (process.env.FAKE_IMSG_FAIL) { console.error("error: bridge not running; run imsg launch"); process.exit(1); }
+const at = argv.indexOf("--url-file");
+const url = at < 0 ? "" : fs.readFileSync(argv[at + 1], "utf8");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, url }) + "\\n");
+if (process.env.FAKE_IMSG_FAIL || process.env.FAKE_IMSG_FAIL_CMD === argv[0]) { console.error("error: bridge not running; run imsg launch"); process.exit(1); }
+if (process.env.FAKE_IMSG_NOGUID_CMD === argv[0]) { console.log(JSON.stringify({ ok: true })); process.exit(0); }
 const n = fs.readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n").length;
 const mode = process.env.FAKE_IMSG_MODE;
 console.log("connecting…");
@@ -56,6 +62,14 @@ async function withMode<T>(mode: string, work: () => Promise<T>): Promise<T> {
     return await work();
   } finally {
     delete process.env.FAKE_IMSG_MODE;
+  }
+}
+async function withEnv<T>(name: string, value: string, work: () => Promise<T>): Promise<T> {
+  process.env[name] = value;
+  try {
+    return await work();
+  } finally {
+    delete process.env[name];
   }
 }
 
@@ -684,5 +698,256 @@ describe("templates", () => {
       const r = parseConfig({ teamId: TEAM, pinnedTemplates });
       assert.ok(!r.ok && r.problems.some((p) => p.includes("pinnedTemplates")), JSON.stringify(pinnedTemplates));
     }
+  });
+});
+
+describe("lead text", () => {
+  const pinFile = (t: { name: string }) => {
+    const sub = join(dir, `pinned-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(sub);
+    const path = join(sub, `${t.name}.json`);
+    const body = JSON.stringify(t);
+    writeFileSync(path, body);
+    return { path, sha256: createHash("sha256").update(body).digest("hex") };
+  };
+  const vars = { code: "K7QM", summary: "Synthetic Air: 1 change", changes: [{ what: "SY 101", change: "9:40 → 10:15" }] };
+  /** The approval template, requiring a text that names the code. */
+  const withRule = () => ({ ...approval(), text: { required: true, includes: "[{{code}}]" } });
+  const proposal = "Proposal [K7QM]: SY 101 moves from 9:40 to 10:15. Reply OK K7QM, or tap Approve.";
+  // A synthetic chat.db with one chat, for chat_id:N targets.
+  const chatDb = join(dir, "chat.db");
+  {
+    const db = new DatabaseSync(chatDb);
+    db.exec("CREATE TABLE IF NOT EXISTS chat (ROWID INTEGER PRIMARY KEY, guid TEXT, chat_identifier TEXT)");
+    db.exec("INSERT OR REPLACE INTO chat VALUES (7, 'iMessage;-;+15550000001', '+15550000001'), (8, '', 'chat8')");
+    db.close();
+  }
+
+  test("goes as a message just before the card, to the same chat", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const card = exampleCard();
+    const r = await tools(inIMessage()).clawcards_send.execute("c", { card, text: "-- The details, in full." });
+    const d = r.details as Record<string, unknown>;
+    assert.equal(d.ok, true, String(d.error));
+    assert.equal(d.textGuid, "GUID-1");
+    assert.equal(d.guid, "GUID-2");
+    assert.match(r.content[0]!.text, /Sent the text and card .*don't repeat the text/);
+    const [text, balloon] = calls();
+    assert.deepEqual(text!.argv, ["send-rich", "--json", "--no-dd-scan", "--chat=+15550000001", "--text=-- The details, in full."]);
+    assert.equal(balloon!.argv[0], "send-balloon");
+    assert.equal(flag(balloon!.argv, "--chat"), "+15550000001");
+  });
+
+  test("finds a chat_id target's guid in chat.db; nothing goes when there's no such chat", async () => {
+    resetCalls();
+    const { tools } = load({ ...configured, chatDbPath: chatDb });
+    const t = tools(inIMessage("chat_id:7"));
+    assert.equal((await call(t.clawcards_send, { card: { ...exampleCard(), id: "a" }, text: "Read me" })).ok, true);
+    assert.deepEqual(calls().map((c) => c.argv.find((a) => a.startsWith("--chat"))), ["--chat=iMessage;-;+15550000001", "--chat-id"]);
+    assert.equal((await call(tools(inIMessage("chat_id:8")).clawcards_send, { card: { ...exampleCard(), id: "b" }, text: "Read me" })).ok, true);
+    assert.equal(calls()[2]!.argv[3], "--chat=chat8", "an empty guid falls back to the identifier");
+    resetCalls();
+    const missing = await call(tools(inIMessage("chat_id:99")).clawcards_send, { card: { ...exampleCard(), id: "c" }, text: "Read me" });
+    assert.equal(missing.ok, false);
+    assert.match(String(missing.error), /Nothing was sent.*Reply with the text/);
+    assert.equal(calls().length, 0);
+    const unreadable = await call(load({ ...configured, chatDbPath: join(dir, "none.db") }).tools(inIMessage("chat_id:7")).clawcards_send,
+      { card: { ...exampleCard(), id: "d" }, text: "Read me" });
+    assert.match(String(unreadable.error), /Nothing was sent: chat\.db couldn't be read/);
+    assert.equal(calls().length, 0);
+  });
+
+  test("a failed text sends no card and frees the id", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const t = tools(inIMessage());
+    const d = await withEnv("FAKE_IMSG_FAIL_CMD", "send-rich", () => call(t.clawcards_send, { card: exampleCard(), text: "Read me" }));
+    assert.equal(d.ok, false);
+    assert.equal(d.textSent, false);
+    assert.match(String(d.error), /imsg send-rich failed: .*Nothing was sent.*Reply with the text/);
+    assert.deepEqual(calls().map((c) => c.argv[0]), ["send-rich"]);
+    assert.equal((await call(t.clawcards_send, { card: exampleCard(), text: "Read me" })).ok, true, "the id is free again");
+  });
+
+  test("a text that may have arrived sends no card", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const d = await withEnv("FAKE_IMSG_NOGUID_CMD", "send-rich", () =>
+      call(tools(inIMessage()).clawcards_send, { card: exampleCard(), text: "Read me" }));
+    assert.equal(d.ok, false);
+    assert.equal(d.textSent, "maybe");
+    assert.match(String(d.error), /may have arrived, but the card wasn't sent/);
+    assert.deepEqual(calls().map((c) => c.argv[0]), ["send-rich"]);
+  });
+
+  test("a card that fails after its text says not to repeat the text", async () => {
+    resetCalls();
+    const { tools } = load(configured);
+    const t = tools(inIMessage());
+    const failed = await withEnv("FAKE_IMSG_FAIL_CMD", "send-balloon", () => call(t.clawcards_send, { card: exampleCard(), text: "Read me" }));
+    assert.equal(failed.ok, false);
+    assert.equal(failed.textSent, true);
+    assert.match(String(failed.error), /send-balloon failed.*The text was sent, so don't repeat it; say in one line that the card didn't go/);
+    const maybe = await withEnv("FAKE_IMSG_NOGUID_CMD", "send-balloon", () =>
+      call(t.clawcards_send, { card: { ...exampleCard(), id: "other" }, text: "Read me" }));
+    assert.equal(maybe.maybeSent, true);
+    assert.equal(maybe.textSent, true);
+    assert.match(String(maybe.error), /Don't send it again.*The text was sent, so don't repeat it/);
+  });
+
+  test("refuses a text that isn't one before sending anything", async () => {
+    resetCalls();
+    const t = load(configured).tools(inIMessage());
+    assert.match(String((await call(t.clawcards_send, { card: exampleCard(), text: 7 })).error), /must be a string/);
+    assert.match(String((await call(t.clawcards_send, { card: exampleCard(), text: "  " })).error), /is blank/);
+    assert.match(String((await call(t.clawcards_send, { card: exampleCard(), text: "x".repeat(8001) })).error), /8001 characters; at most 8000/);
+    assert.match(String((await call(t.clawcards_update, { card: exampleCard(), text: "Read me" })).error), /sends no text/);
+    assert.equal(calls().length, 0);
+  });
+
+  test("a template can require a text that names its code, on send and validate", async () => {
+    resetCalls();
+    const { tools } = load({ ...configured, pinnedTemplates: [pinFile(withRule())] });
+    const t = tools(inIMessage());
+    assert.match(String((await call(t.clawcards_send, { template: "approval", vars })).error), /needs `text`: the message sent just before the card/);
+    for (const tool of [t.clawcards_send, t.clawcards_validate]) {
+      assert.match(String((await call(tool, { template: "approval", vars, text: "Approve the flight change?" })).error),
+        /needs `text` to include "\[K7QM\]"/);
+    }
+    // A draft may be for an update, which sends no text: validate notes the rule.
+    const draft = await t.clawcards_validate.execute("c", { template: "approval", vars });
+    assert.equal((draft.details as { ok: boolean }).ok, true);
+    assert.match(draft.content[0]!.text, /To send it, clawcards_send needs `text` that includes "\[K7QM\]"/);
+    assert.equal(calls().length, 0);
+    const d = await call(t.clawcards_send, { template: "approval", vars, text: proposal });
+    assert.equal(d.ok, true, String(d.error));
+    assert.deepEqual(calls().map((c) => c.argv[0]), ["send-rich", "send-balloon"]);
+    const listed = await t.clawcards_template.execute("c", { action: "list" });
+    assert.match(listed.content[0]!.text, /approval \(pinned\).*send with `text` \(required\) that includes "\[\{\{code\}\}\]"/);
+  });
+
+  test("a template's text rule is checked when it's saved", async () => {
+    const t = load(configured).tools(inIMessage()).clawcards_template;
+    const save = async (text: unknown) => String((await call(t, { action: "save", template: { ...unpinned(), text } })).error ?? "saved");
+    assert.equal(await save({ required: true, includes: "[{{code}}]" }), "saved");
+    assert.match(await save({}), /text must set required, includes or both/);
+    assert.match(await save({ required: "yes" }), /text\.required must be true or false/);
+    assert.match(await save({ needs: true }), /text has unknown key "needs"/);
+    assert.match(await save({ includes: "" }), /text\.includes must be text/);
+    assert.match(await save({ includes: "{{nope}}" }), /\{\{nope\}\} must be a required text var/);
+    assert.match(await save({ includes: "{{changes}}" }), /\{\{changes\}\} must be a required text var/);
+    assert.match(await save("required"), /text must be an object/);
+  });
+
+  test("refuses control characters and direction overrides; keeps line breaks", async () => {
+    resetCalls();
+    const t = load(configured).tools(inIMessage());
+    for (const bad of ["Approve \u0000[K7QM]", "\u202E[K7QM] approve", "a\u001Bb", "[K7\u200BQM]", "tag\u{E0041}", "a\u2028b"]) {
+      assert.match(String((await call(t.clawcards_send, { card: exampleCard(), text: bad })).error), /control character or a direction override/);
+    }
+    assert.equal(calls().length, 0);
+    assert.equal((await call(t.clawcards_send, { card: exampleCard(), text: "Line one\nLine two\twith a tab 👨‍👩‍👧" })).ok, true);
+    await assert.rejects(createImsg({ path: fakeImsg, timeoutMs: 5000 }).sendText({ chat: "c", text: "a\u0000b" }), /send-rich couldn't start/);
+  });
+
+  test("a rule's includes alone still needs a text, and its vars can't be blank", async () => {
+    resetCalls();
+    const t = load(configured).tools(inIMessage());
+    const rule = { ...unpinned("needs-code"), text: { includes: "[{{code}}]" } };
+    assert.deepEqual(await call(t.clawcards_template, { action: "save", template: rule }), { ok: true });
+    const mine = { code: "K7QM", summary: "Synthetic Air", changes: [{ what: "SY 101", change: "9:40 → 10:15" }] };
+    assert.match(String((await call(t.clawcards_send, { template: "needs-code", vars: mine })).error), /needs `text`/);
+    assert.match(String((await call(t.clawcards_send, { template: "needs-code", vars: { ...mine, code: "  " }, text: "[] ok" })).error),
+      /"code" can't be blank/);
+    assert.equal(calls().length, 0);
+  });
+
+  test("an update can't re-fill a text-rule template to show what its text never named", async () => {
+    resetCalls();
+    const fixed = withRule();
+    (fixed.card as Record<string, unknown>).id = "approval-fixed";
+    const { tools } = load({ ...configured, pinnedTemplates: [pinFile(fixed)] });
+    const t = tools(inIMessage());
+    assert.equal((await call(t.clawcards_send, { template: "approval", vars, text: proposal })).ok, true);
+    const other = await call(t.clawcards_update, { template: "approval", vars: { ...vars, code: "M3QA" } });
+    assert.match(String(other.error), /didn't include "\[M3QA\]": send that as a new card/);
+    assert.equal(calls().length, 2);
+    assert.equal((await call(t.clawcards_update, { template: "approval", vars })).ok, true, "a retry of the same fill is fine");
+    const freehand = {
+      v: 2, minRenderer: 2, id: "approval-fixed", summary: "[K7QM] Synthetic Air: 1 change",
+      body: [{ type: "header", title: "[M3QA] Something else" }],
+      actions: [{ id: "approve-M3QA", label: "Approve", kind: "choice" }],
+    };
+    assert.match(String((await call(t.clawcards_update, { card: freehand })).error), /Update it only from the same template and vars, or close it/);
+    const closed = await call(t.clawcards_update, { card: { ...freehand, actions: [] } });
+    assert.equal(closed.ok, true, String(closed.error));
+  });
+
+  test("a text meant for another chat isn't to be posted here", async () => {
+    resetCalls();
+    const { tools } = load({ ...configured, recipients: ["+15550000002"] });
+    const d = await withEnv("FAKE_IMSG_FAIL_CMD", "send-rich", () =>
+      call(tools(inIMessage()).clawcards_send, { card: exampleCard(), text: "Read me", chat: "+15550000002" }));
+    assert.match(String(d.error), /Nothing was sent.*Don't post it here: it was for \+15550000002/);
+    assert.doesNotMatch(String(d.error), /Reply with the text/);
+  });
+
+  test("the card's send gets its own window after a slow text", async () => {
+    let clock = 0;
+    const store = memoryStore<SentCard>();
+    const seen: SentCard[] = [];
+    const imsg = {
+      async sendText() { clock += 10 * 60_000; return { guid: "T" }; },
+      async sendBalloon() { seen.push((await store.lookup("dinner-pick"))!); return { guid: "G", session: "S" }; },
+    };
+    const config = parseConfig({ teamId: TEAM }) as { ok: true; config: Config };
+    const factory = createToolFactory({
+      config: config.config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map(),
+      reserved: () => new Set(), imsg: () => imsg, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} },
+      answers: true, now: () => clock,
+    });
+    const send = (factory(inIMessage()) as AgentTool[]).find((x) => x.name === "clawcards_send")!;
+    const d = (await send.execute("c", { card: exampleCard(), text: "Read me" })).details as Record<string, unknown>;
+    assert.equal(d.ok, true, String(d.error));
+    assert.equal(seen[0]!.status, "sending");
+    assert.equal(seen[0]!.sentAt, 10 * 60_000, "sentAt restarts once the text is sent");
+  });
+
+  /** clawcards_send over a fake imsg and store, with the text's send able to do something in between. */
+  function direct(onText: () => void, store = memoryStore<SentCard>()) {
+    const balloons: string[] = [];
+    const imsg = {
+      async sendText() { onText(); return { guid: "T" }; },
+      async sendBalloon() { balloons.push("card"); return { guid: "G", session: "S" }; },
+    };
+    const config = parseConfig({ teamId: TEAM }) as { ok: true; config: Config };
+    const factory = createToolFactory({
+      config: config.config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map(),
+      reserved: () => new Set(), imsg: () => imsg, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} }, answers: true,
+    });
+    return { send: (factory(inIMessage()) as AgentTool[]).find((x) => x.name === "clawcards_send")!, balloons, store };
+  }
+
+  test("a turn cancelled after the text sends no card and frees the id", async () => {
+    const abort = new AbortController();
+    const { send, balloons, store } = direct(() => abort.abort());
+    const d = (await send.execute("c", { card: exampleCard(), text: "Read me" }, abort.signal)).details as Record<string, unknown>;
+    assert.equal(d.ok, false);
+    assert.equal(d.textSent, true);
+    assert.match(String(d.error), /cancelled after the text was sent, so the card wasn't sent\. The text was sent, so don't repeat it/);
+    assert.deepEqual(balloons, []);
+    assert.equal(await store.lookup("dinner-pick"), undefined);
+  });
+
+  test("a card that can't be recorded after its text says the text went", async () => {
+    const base = memoryStore<SentCard>();
+    let writes = 0;
+    const store = { ...base, register: (k: string, v: SentCard, o?: unknown) => (++writes >= 1 ? Promise.reject(new Error("disk full")) : base.register(k, v, o as never)) };
+    const { send, balloons } = direct(() => {}, store as typeof base);
+    const d = (await send.execute("c", { card: exampleCard(), text: "Read me" })).details as Record<string, unknown>;
+    assert.equal(d.textSent, true, JSON.stringify(d));
+    assert.match(String(d.error), /couldn't be recorded \(disk full\), so the card wasn't sent/);
+    assert.deepEqual(balloons, []);
   });
 });

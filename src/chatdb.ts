@@ -97,3 +97,20 @@ export async function openChatDb(path: string, balloonId: string): Promise<Answe
     throw e;
   }
 }
+
+/**
+ * The guid of the chat with this row id (else its identifier), the way imsg
+ * send-balloon resolves --chat-id: send-rich takes only --chat. Null when
+ * there's no such chat.
+ */
+export async function chatGuidFor(path: string, rowid: number): Promise<string | null> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+  try {
+    const row = db.prepare("SELECT COALESCE(NULLIF(guid, ''), chat_identifier, '') AS id FROM chat WHERE ROWID = ?").get(rowid);
+    const id = row ? String(row.id) : "";
+    return id || null;
+  } finally {
+    db.close();
+  }
+}

@@ -33,7 +33,10 @@ Send a card when the person's answer fits a few taps:
 - **something you found** that they should confirm or open: a booking, a charge, a draft.
 
 Write plain text instead for conversation, open questions and long
-explanations. Cards only reach iPhones over iMessage: from any other channel,
+explanations. When a card asks for a decision that needs reading first (a
+proposal in full, the reasoning behind it), send that as the card's `text`:
+the message goes just before the card, and the card keeps only the gist and
+the buttons. Cards only reach iPhones over iMessage: from any other channel,
 send one only with `chat` set to one of the plugin's allowed recipients. One card per decision. If the person just asked a question, answer it;
 don't turn every reply into a card.
 
@@ -45,9 +48,12 @@ nothing in a card that you wouldn't put in a text to that chat.
 1. **Draft** the card as JSON (anatomy below), or, if a template fits, fill it
    (see Templates).
 2. **Validate** with `clawcards_validate` and fix every problem it lists.
-3. **Send** with `clawcards_send`. Don't also send a text: the card's `summary`
-   is its text, and a second message lands beside the card. Don't wait for the
-   answer; end your turn.
+3. **Send** with `clawcards_send`. Put what they should read before tapping in
+   `text`: it goes as a message just before the card, to the same chat. Once
+   both are sent, don't repeat the text in your reply. Without `text`, the
+   card's `summary` is its text. Don't wait for the answer; end your turn.
+   If the send failed, the result says what reached the chat and what to
+   reply.
 4. **An answer arrives** as a new turn that starts with
    `[ClawCards] Someone answered a card you sent`, followed by the facts:
 
@@ -88,6 +94,11 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   with only the required ones, and checks both cards: make the `id` slot
   required. A var's text is only text: it can't add slots or nodes.
 - **`ttlMinutes`** makes each filled card expire that long after it's sent.
+- **`text`** (`{"required": true, "includes": "[{{code}}]"}`) makes a send from
+  the template need a lead `text`, holding that string once filled: an
+  approval card then never goes out without the proposal it answers. To ask
+  about something else, send a new card with its own text, not an update. `list`
+  shows which templates need one.
 - **Pinned** templates are your owner's, listed as pinned. You can use them but
   not change or delete them, and an answer to a card made from one says
   `"pinned": true` (see Trust). A card stays pinned only while you update it

@@ -20,9 +20,9 @@ testing; this repo is where its public parts are moving:
 | An OpenClaw plugin: send and update cards, read taps, and a skill that teaches the agent to design cards ([`skills/clawcards`](skills/clawcards/SKILL.md)) | this repo | In progress ([plan](docs/plugin-plan.md)) |
 | The iPhone app that draws cards | App Store | In TestFlight |
 
-Sending a card needs `imsg send-balloon` from
-[openclaw/imsg](https://github.com/openclaw/imsg) 0.22.0 or later, with its
-private API bridge running (`imsg launch`).
+Sending a card needs `imsg send-balloon` (and, for a card's lead text,
+`imsg send-rich`) from [openclaw/imsg](https://github.com/openclaw/imsg)
+0.22.0 or later, with its private API bridge running (`imsg launch`).
 
 ## How it works
 
@@ -31,6 +31,9 @@ Mac (agent) ── imsg send-balloon ──▶ iPhone: Messages draws the card w
      ▲                                     │ tap "Approve"
      └── chat.db: the answer row ◀─────────┘ sent as an update to the same card
 ```
+
+An agent can lead a card with a plain message (`text`): the detail to read
+goes first, then the card with the gist and the buttons.
 
 The app owns a fixed set of components and decides how buttons behave. The
 agent chooses the layout, content, colors and which actions each card has, so

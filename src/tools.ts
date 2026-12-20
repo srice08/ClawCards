@@ -11,7 +11,7 @@ import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext,
 import { ImsgError, type Imsg } from "./imsg.ts";
 import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
-import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type Template } from "./templates.ts";
+import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update", "clawcards_template"] as const;
 
@@ -30,6 +30,8 @@ export type ToolDeps = {
   /** Names the operator pinned, usable or not: never the agent's to take. */
   reserved: () => Set<string>;
   imsg: () => Imsg;
+  /** A chat's guid from its chat.db row id, for a text to a chat_id:N target. */
+  chatGuid: (rowid: number) => Promise<string | null>;
   logger: PluginLogger;
   /** Whether answers to cards can reach an agent here. */
   answers: boolean;
@@ -51,6 +53,15 @@ const cardParam = {
 const templateParam = { type: "string", description: "A saved template's name (clawcards_template list), instead of `card`." };
 const varsParam = { type: "object", description: "The template's vars: each name to its text, or a list var to its items." };
 const cardOrTemplate = { card: cardParam, template: templateParam, vars: varsParam };
+
+/** The most characters a lead text may have. */
+export const MAX_TEXT = 8000;
+const textParam = {
+  type: "string",
+  description:
+    "A plain message sent just before the card, to the same chat: what they should read before tapping, such as a proposal in full. " +
+    "The card then carries only the gist and the buttons. Once both are sent, don't repeat the text in your reply.",
+};
 
 /** Where a version came from, as recorded with it. */
 type Made = { template?: string; pinned?: true };
@@ -82,6 +93,36 @@ function idTaken(id: string, prior: SentCard | undefined): string {
     return `A card with id "${id}" may already have arrived (its send didn't confirm). Use a new id for a new card.`;
   }
   return `A card with id "${id}" was already sent. To change it, call clawcards_update with that id; for a new card, use a new id.`;
+}
+
+/**
+ * Control characters other than tab and line breaks, and format characters
+ * (invisible ones, direction overrides, tags), except the joiner inside emoji.
+ */
+const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u0085\u2028\u2029]|(?!\u200D)\p{Cf}/u;
+
+/**
+ * The lead text to send, null for none, or why it can't go: a template may
+ * require one, and require it to hold something (an approval's code), so the
+ * card is never the only place what's being approved is shown.
+ */
+function leadText(raw: unknown, rule: FilledTextRule | undefined, template: string): string | null | ToolResult<Details> {
+  if (raw !== undefined && typeof raw !== "string") return fail("`text` must be a string.");
+  const text = typeof raw === "string" && raw.trim() ? raw : null;
+  if (raw !== undefined && text === null) return fail("`text` is blank: leave it out, or write what they should read.");
+  if (text !== null && [...text].length > MAX_TEXT) return fail(`\`text\` is ${[...text].length} characters; at most ${MAX_TEXT}. Shorten it.`);
+  if (text !== null && HIDDEN.test(text)) {
+    return fail("`text` has a control character or a direction override; use plain text (line breaks are fine).");
+  }
+  if (!rule) return text;
+  // A rule naming what the text must hold needs a text to hold it.
+  if ((rule.required || rule.includes !== undefined) && text === null) {
+    return fail(`Template "${template}" needs \`text\`: the message sent just before the card, saying in full what it asks.`);
+  }
+  if (text !== null && rule.includes !== undefined && !text.normalize("NFKC").includes(rule.includes)) {
+    return fail(`Template "${template}" needs \`text\` to include "${rule.includes}".`);
+  }
+  return text;
 }
 
 const isFailure = (x: unknown): x is ToolResult<Details> => typeof x === "object" && x !== null && "content" in x;
@@ -126,8 +167,8 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   const notConfigured = () =>
     fail(`ClawCards isn't configured yet, so it can't send: ${deps.configProblems.join("; ")}. Then restart the gateway.`);
 
-  /** The card these params give, filled from a template if they name one, and where it came from. */
-  async function cardFrom(params: unknown): Promise<{ card: unknown; made: Made } | ToolResult<Details>> {
+  /** The card these params give, filled from a template if they name one, where it came from, and its text rule. */
+  async function cardFrom(params: unknown): Promise<{ card: unknown; made: Made; text?: FilledTextRule } | ToolResult<Details>> {
     const p = (params ?? {}) as { card?: unknown; template?: unknown; vars?: unknown };
     if (p.template === undefined) {
       if (p.vars !== undefined) return fail("`vars` goes with `template`.");
@@ -140,7 +181,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     if (!found) return fail(`No template is named "${p.template}". Use clawcards_template list to see them.`);
     const filled = fillTemplate(found.template, p.vars, now() / 1000);
     if (!filled.ok) return fail(`The vars don't fit template "${p.template}":\n${filled.errors.map((e) => `- ${e}`).join("\n")}`, { errors: filled.errors });
-    return { card: filled.card, made: { template: found.template.name, ...(found.pinned ? { pinned: true as const } : {}) } };
+    return {
+      card: filled.card,
+      made: { template: found.template.name, ...(found.pinned ? { pinned: true as const } : {}) },
+      ...(filled.text ? { text: filled.text } : {}),
+    };
   }
 
   return (ctx: ToolContext): AgentTool[] => {
@@ -150,15 +195,23 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       description:
         "Check a ClawCards card without sending it: every problem with its path, or the packed size. " +
         "clawcards_send runs the same check, so use this while drafting.",
-      parameters: { type: "object", additionalProperties: false, properties: cardOrTemplate },
+      parameters: { type: "object", additionalProperties: false, properties: { ...cardOrTemplate, text: textParam } },
       async execute(_id, params) {
         const given = await cardFrom(params);
         if (isFailure(given)) return given;
         const packed = pack(given.card);
         if (isFailure(packed)) return packed;
+        // A draft may be for an update, which sends no text: only a text given is checked.
+        const raw = (params as { text?: unknown }).text;
+        const text = leadText(raw, raw === undefined ? undefined : given.text, given.made.template ?? "");
+        if (isFailure(text)) return text;
+        const rule = given.text;
+        const note = raw === undefined && rule && (rule.required || rule.includes !== undefined)
+          ? ` To send it, clawcards_send needs \`text\`${rule.includes === undefined ? "" : ` that includes "${rule.includes}"`}.`
+          : "";
         const compressed = packed.url.startsWith(DEFLATE);
         return result(
-          `The card is valid: ${packed.url.length} of ${MAX_URL} bytes packed${compressed ? " (compressed)" : ""}.`,
+          `The card is valid: ${packed.url.length} of ${MAX_URL} bytes packed${compressed ? " (compressed)" : ""}.${note}`,
           { ok: true, bytes: packed.url.length, limit: MAX_URL, compressed },
         );
       },
@@ -171,13 +224,15 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         "Send a new ClawCards card into an iMessage chat, where the recipient's iPhone draws it with buttons. " +
         "Goes to the iMessage conversation you're in unless `chat` names another allowed chat. " +
         "Each card needs a new `id`; to change a sent card, use clawcards_update with the same id. " +
-        "Don't also send a text: the card's summary is its text fallback. " +
+        "Put what they should read first in `text`: it goes as a message just before the card. " +
+        "Without `text`, the card's summary is its text fallback. " +
         "Don't wait for the answer: a tap starts a new turn here with what they chose.",
       parameters: {
         type: "object",
         additionalProperties: false,
         properties: {
           ...cardOrTemplate,
+          text: textParam,
           chat: {
             type: "string",
             description: "Chat to send to, if not the current iMessage conversation: a handle, chat_guid:…, chat_identifier:… or chat_id:…. Must be in the plugin's recipients.",
@@ -210,6 +265,23 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (!target) {
           return fail("No chat to send to: this conversation isn't iMessage. Pass `chat` (one of the plugin's recipients).");
         }
+        const text = leadText((params as { text?: unknown }).text, given.text, given.made.template ?? "");
+        if (isFailure(text)) return text;
+        // What to do with a text that didn't reach the chat: a reply goes to
+        // this conversation, so only say so when that's where it was going.
+        const instead = target.key === here?.key
+          ? "Reply with the text instead."
+          : `Don't post it here: it was for ${target.raw}.`;
+        // send-rich takes a chat guid or identifier, not a row id.
+        let textChat = target.args[0] === "--chat" ? target.args[1]! : null;
+        if (text !== null && textChat === null) {
+          try {
+            textChat = await deps.chatGuid(Number(target.args[1]));
+          } catch (e) {
+            return fail(`Nothing was sent: chat.db couldn't be read to find the chat for the text (${(e as Error).message}). ${instead}`);
+          }
+          if (!textChat) return fail(`Nothing was sent: there's no chat ${target.raw} for the text. ${instead}`);
+        }
 
         const first: CardVersion = { ...cardVersion(card, 0), ...given.made };
         const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers);
@@ -217,11 +289,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
 
         return lock(card.id, async () => {
           const store = deps.store();
-          const t = now();
+          let t = now();
           const record = (status: SentCard["status"], guid = "", session = ""): SentCard => storable({
             cardId: card.id, status, chat: target.raw, chatKey: target.key, guid, session,
             summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey,
             ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
+            ...(given.text?.includes !== undefined ? { leadIncludes: given.text.includes } : {}),
             ...(target.key === here?.key ? { deliveryContext: replyRoute(ctx) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
           });
@@ -230,6 +303,36 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const reserved = await store.registerIfAbsent(card.id, record("sending"));
           if (!reserved) return fail(idTaken(card.id, asOfNow(await store.lookup(card.id), config)));
 
+          let textGuid = "";
+          if (text !== null) {
+            try {
+              textGuid = (await deps.imsg().sendText({ chat: textChat!, text }, signal)).guid;
+            } catch (e) {
+              await store.delete(card.id);
+              if (!(e instanceof ImsgError)) throw e;
+              return fail(
+                e.uncertain
+                  ? `${e.message}. The text may have arrived, but the card wasn't sent. ${target.key === here?.key ? "Reply with the text (it may show twice)." : instead}`
+                  : `${e.message}. Nothing was sent, neither the text nor the card. ${instead}`,
+                { textSent: e.uncertain ? "maybe" : false },
+              );
+            }
+          }
+          const textNote = text === null ? "" : " The text was sent, so don't repeat it; say in one line that the card didn't go.";
+          if (text !== null) {
+            const stop = async (why: string) => {
+              await store.delete(card.id).catch(() => {});
+              return fail(`${why}, so the card wasn't sent.${textNote}`, { textSent: true });
+            };
+            if (signal?.aborted) return stop("The turn was cancelled after the text was sent");
+            // The card's send gets its own full window from here.
+            t = now();
+            try {
+              await store.register(card.id, record("sending"));
+            } catch (e) {
+              return stop(`The card couldn't be recorded (${(e as Error).message})`);
+            }
+          }
           let sent;
           try {
             sent = await deps.imsg().sendBalloon(
@@ -243,13 +346,14 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             }
             if (!e.uncertain) {
               await store.delete(card.id);
-              return fail(e.message);
+              return fail(`${e.message}.${textNote}`, text === null ? {} : { textSent: true });
             }
             // It may have arrived: keep the id so a retry can't send it twice.
             await store.register(card.id, record("unknown"));
             return fail(
-              `${e.message}. Don't send it again with id "${card.id}": if it didn't arrive, send it as a new card with a new id.`,
-              { maybeSent: true },
+              `${e.message}. Don't send it again with id "${card.id}": if it didn't arrive, send it as a new card with a new id.` +
+                (text === null ? "" : " The text was sent, so don't repeat it."),
+              { maybeSent: true, ...(text === null ? {} : { textSent: true }) },
             );
           }
           try {
@@ -257,18 +361,22 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           } catch (e) {
             deps.logger.error(`clawcards: card ${card.id} was sent but couldn't be recorded: ${(e as Error).message}`);
             return result(
-              `Sent card "${card.id}", but it couldn't be recorded, so it can't be updated. Don't send it again: it can still be answered.`,
-              { ok: true, cardId: card.id, guid: sent.guid, updatable: false },
+              `Sent ${text === null ? "" : "the text and "}card "${card.id}", but it couldn't be recorded, so it can't be updated. Don't send it again: it can still be answered.`,
+              { ok: true, cardId: card.id, guid: sent.guid, updatable: false, ...(text === null ? {} : { textGuid }) },
             );
           }
-          deps.logger.info(`clawcards: sent card ${card.id}`);
+          deps.logger.info(`clawcards: sent ${text === null ? "" : "text and "}card ${card.id}`);
           const caveat =
             (sent.session ? "" : " imsg returned no session, so this card can't be updated in place.") +
             // chat_id:N doesn't say whether it's a group.
             (target.key.startsWith("rowid:") && first.offers.length && !config.owners.length
               ? " If this is a group chat, no one's answer will count until the owner sets plugins.entries.clawcards.config.owners."
               : "");
-          return result(`Sent card "${card.id}".${caveat}`, { ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session) });
+          const both = text === null ? "" : "the text and ";
+          const done = text === null ? "" : " Both are in the chat: don't repeat the text in your reply.";
+          return result(`Sent ${both}card "${card.id}".${done}${caveat}`, {
+            ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session), ...(text === null ? {} : { textGuid }),
+          });
         });
       },
     };
@@ -283,6 +391,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       async execute(_id, params, signal) {
         if (!deps.config) return notConfigured();
         const config = deps.config;
+        if ((params as { text?: unknown })?.text !== undefined) {
+          return fail("clawcards_update changes the card in place and sends no text: put any message in your reply.");
+        }
         const given = await cardFrom(params);
         if (isFailure(given)) return given;
         const packed = pack(given.card);
@@ -303,6 +414,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
           }
           if (!prior.session || !prior.guid) return fail(`Card "${card.id}" can't be updated in place: imsg didn't return its session.`);
+          // A template whose text must name something (an approval's code) can't
+          // be re-filled to show something its lead text never named.
+          if (given.text?.includes !== undefined && given.text.includes !== prior.leadIncludes) {
+            return fail(`Card "${card.id}" was sent with a text that didn't include "${given.text.includes}": send that as a new card, with its own \`text\`.`);
+          }
           const target = parseChatTarget(prior.chat);
           if (!target) return fail(`Card "${card.id}" has an unreadable chat on record.`);
 
@@ -339,6 +455,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // a hand-written update to a pinned template's card isn't pinned. (An
           // update identical to the last version is that version, as it was.)
           const version: CardVersion = { ...cardVersion(card, number), ...made };
+          // A card whose text had to name something keeps its buttons only for
+          // what it named: any other update to it (freehand, another template)
+          // may close it but not ask anything new.
+          if (prior.leadIncludes !== undefined && given.text?.includes !== prior.leadIncludes && version.offers.length) {
+            return fail(`Card "${card.id}" was sent with a text that had to include "${prior.leadIncludes}". Update it only from the same template and vars, or close it with "actions": []; to ask something new, send a new card with its own \`text\`.`);
+          }
           const dead = deadButtons(prior, version, config, deps.answers);
           if (dead) return fail(dead);
           const same = versions.at(-1)?.print === version.print;
@@ -386,7 +508,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           template: {
             type: "object",
             description:
-              "For save: {name, description, vars: [{name, type: \"text\"|\"list\", required?, description?, example, maxLength?, pattern?, max?, fields?}], ttlMinutes?, card}. " +
+              "For save: {name, description, vars: [{name, type: \"text\"|\"list\", required?, description?, example, maxLength?, pattern?, max?, fields?}], ttlMinutes?, text?: {required?, includes?}, card}. " +
               "Strings in card may hold {{var}}; a node list may hold {\"$each\": \"<list var>\", \"node\": {…{{item.<field>}}…}}.",
           },
         },
@@ -403,8 +525,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const templates = all.map(({ t, pinned }) => ({
             name: t.name, description: t.description, pinned,
             vars: t.vars.map((v) => ({ name: v.name, type: v.type, ...(v.required ? { required: true } : {}), ...(v.description ? { description: v.description } : {}) })),
+            ...(t.text ? { text: t.text } : {}),
           }));
-          const lines = templates.map((t) => `- ${t.name}${t.pinned ? " (pinned)" : ""}: ${t.description} [${t.vars.map((v) => v.name).join(", ")}]`);
+          const needs = (r: Template["text"]) =>
+            !r ? "" : `; send with \`text\`${r.required ? " (required)" : ""}${r.includes ? ` that includes "${r.includes}"` : ""}`;
+          const lines = templates.map((t) => `- ${t.name}${t.pinned ? " (pinned)" : ""}: ${t.description} [${t.vars.map((v) => v.name).join(", ")}]${needs(t.text)}`);
           return result(`${templates.length} template${templates.length === 1 ? "" : "s"}:\n${lines.join("\n")}`, { ok: true, templates });
         }
         if (p.action === "show" || p.action === "delete") {
