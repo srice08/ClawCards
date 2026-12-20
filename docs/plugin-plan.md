@@ -38,7 +38,7 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 
 | Piece | API | Does |
 |---|---|---|
-| `clawcards_send` | `api.registerTool` | Validate against `schema/card.v2.schema.json`, pack to a `data:` URL (deflate above 3 KiB), refuse over limits, run `imsg send-balloon` via `execFile`, record card id → message guid/session. |
+| `clawcards_send` | `api.registerTool` | Validate against `schema/card.v2.schema.json`, pack to a `data:` URL (deflate above 3 KiB), refuse over limits, run `imsg send-balloon` via `execFile`, record card id → message guid/session. An optional `text` goes first as a plain message (`imsg send-rich`, same chat), and the card only once it's sent (phase 4c). |
 | `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send. |
 | `clawcards_validate` | `api.registerTool` | Validation + packed size only; no send. Cheap self-check for the model. |
 | `clawcards_template` | `api.registerTool` | List, show, save and delete card templates; the other tools take `template` + `vars` in place of `card` (phase 4b). |
@@ -263,6 +263,37 @@ time costs tokens and drifts. A template is a saved card with slots:
   update clearing `pinned` on that version only.
 - **Skill.** A "Templates" section: list before drawing; save a shape you'll
   send again; update a saved one rather than forking it.
+
+**4c. Lead text** — done: `clawcards_send` takes an optional `text`, sent as
+a plain message just before the card, so an agent can say a proposal in full
+and put only the gist and buttons on the card (a wall of text, then a card to
+approve it). The card can then stay small, and the text shows where the card
+can't (a Mac without the app, a notification).
+
+- **Same path, same chat.** `imsg send-rich` goes over the private API bridge
+  like `send-balloon`, so the two keep their order. `--no-dd-scan` sends the
+  text at once rather than after a deferred scan, so it's on its way before
+  the card and imsg returns its guid. It takes only `--chat`, so
+  a `chat_id:N` target is looked up in `chat.db` (guid, else identifier), as
+  `send-balloon --chat-id` does. Values are attached (`--text=…`), so a text
+  starting with a dash is still text. At most 8000 characters, and no control
+  characters (but line breaks and tabs) or direction overrides.
+- **Text first, card after.** The card goes only once the text is sent. A
+  failed text sends nothing and frees the id; one that may have arrived sends
+  no card either. A card that fails after its text says so, and tells the
+  agent not to repeat the text. Updates send no text. The card's own send
+  gets a full window: its record's time restarts once the text is sent.
+- **Templates can require it.** A template's `text: {required?, includes?}`
+  makes a send (and `validate`) need a lead text, holding `includes` (which
+  implies `required`), filled with the vars: an approval's `"[{{code}}]"`. Its
+  slots must be required text vars and can't be filled blank, so it can't
+  match any text. A card sent this way keeps buttons only through an update
+  filled the same way (`includes` as at the send); any other update may close
+  it (`"actions": []`) but not ask anything its text never named. `validate`
+  checks a text if given, and otherwise notes the rule (an update draft sends
+  no text). `list` shows the rule. Format characters (but the emoji joiner)
+  and controls (but tab and line breaks) are refused in a text. send-rich has
+  no file option, so the text is in imsg's argv, unlike the card URL.
 
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.

@@ -29,8 +29,11 @@ export type Template = {
   vars: VarSpec[];
   /** The filled card's `exp` is this many minutes after it's filled. */
   ttlMinutes?: number;
+  /** What the message sent just before the card must be: there at all, and holding this (with slots). */
+  text?: TextRule;
   card: Record<string, unknown>;
 };
+export type TextRule = { required?: boolean; includes?: string };
 /** A template as offered, and where it came from. */
 export type Offered = { template: Template; pinned: boolean };
 
@@ -81,7 +84,9 @@ function fieldErrors(f: unknown, where: string, allowed: Set<string>, pinned: bo
 
 const FIELD_KEYS = new Set(["name", "maxLength", "pattern"]);
 const VAR_KEYS = new Set([...FIELD_KEYS, "type", "required", "description", "example", "max", "fields"]);
-const TEMPLATE_KEYS = new Set(["name", "description", "vars", "ttlMinutes", "card"]);
+const TEMPLATE_KEYS = new Set(["name", "description", "vars", "ttlMinutes", "text", "card"]);
+const TEXT_KEYS = new Set(["required", "includes"]);
+const MAX_INCLUDES = 200;
 
 /** Every {{slot}} in the template's own strings, with whether it's inside an $each. */
 function slots(x: unknown, inEach: boolean, out: { slot: string; inEach: boolean }[], errors: string[], path: string): void {
@@ -173,6 +178,27 @@ export function templateErrors(t: unknown, { pinned = false } = {}): string[] {
   }
   // An {{item.x}} must name a field of the list its $each walks.
   checkItemFields(t.card, vars, errors);
+  errors.push(...textRuleErrors(t.text, vars));
+  return errors;
+}
+
+function textRuleErrors(rule: unknown, vars: Map<string, Json>): string[] {
+  if (rule === undefined) return [];
+  if (!isObject(rule)) return ["text must be an object: {required?, includes?}"];
+  const errors: string[] = [];
+  for (const k of keys(rule)) if (!TEXT_KEYS.has(k)) errors.push(`text has unknown key "${k}"`);
+  if (!keys(rule).length) errors.push("text must set required, includes or both");
+  if (rule.required !== undefined && typeof rule.required !== "boolean") errors.push("text.required must be true or false");
+  if (rule.includes === undefined) return errors;
+  if (typeof rule.includes !== "string" || !rule.includes.trim() || rule.includes.length > MAX_INCLUDES) {
+    return [...errors, `text.includes must be text of at most ${MAX_INCLUDES} characters`];
+  }
+  if (UNSEEN.test(rule.includes)) errors.push("text.includes has a line break, control or invisible character");
+  // Its slots must always be filled, or it could come out empty and match anything.
+  for (const m of rule.includes.matchAll(SLOT)) {
+    const v = vars.get(m[1]!);
+    if (!v || v.type !== "text" || v.required !== true) errors.push(`text.includes: {{${m[1]}}} must be a required text var`);
+  }
   return errors;
 }
 
@@ -208,7 +234,9 @@ function cleanText(raw: unknown, spec: FieldSpec, where: string): { ok: true; te
   return { ok: true, text };
 }
 
-export type Filled = { ok: true; card: Record<string, unknown> } | { ok: false; errors: string[] };
+/** The text rule as filled: `includes` with its slots replaced. */
+export type FilledTextRule = { required: boolean; includes?: string };
+export type Filled = { ok: true; card: Record<string, unknown>; text?: FilledTextRule } | { ok: false; errors: string[] };
 
 /**
  * Fill a template already passed by templateErrors. Each string of the
@@ -262,6 +290,10 @@ export function fillTemplate(t: Template, given: unknown, nowSeconds: number): F
     });
     lists.set(v.name, items);
   }
+  // A var the text rule needs can't be blank, or the rule would match any text.
+  for (const m of t.text?.includes?.matchAll(SLOT) ?? []) {
+    if (text.has(m[1]!) && !text.get(m[1]!)!.trim()) errors.push(`"${m[1]}" can't be blank: the card's text must include it`);
+  }
   if (errors.length) return { ok: false, errors };
 
   const fillString = (s: string, item?: Record<string, string>) =>
@@ -280,7 +312,10 @@ export function fillTemplate(t: Template, given: unknown, nowSeconds: number): F
   };
   const card = walk(t.card) as Record<string, unknown>;
   if (t.ttlMinutes !== undefined) card.exp = Math.floor(nowSeconds) + t.ttlMinutes * 60;
-  return { ok: true, card };
+  if (!t.text) return { ok: true, card };
+  const rule: FilledTextRule = { required: t.text.required === true };
+  if (t.text.includes !== undefined) rule.includes = fillString(t.text.includes).normalize("NFKC");
+  return { ok: true, card, text: rule };
 }
 
 /** Each var's example, as a fill would take it; only the required ones if asked. */

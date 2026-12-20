@@ -32,6 +32,8 @@ export type SentCard = {
   summary: string;
   /** The template the card was first sent from: an update stays pinned only if it's filled from this one. */
   origin?: { template: string; pinned?: true };
+  /** What its template required the lead text to hold, as filled: an update from a template with that rule must fill the same. */
+  leadIncludes?: string;
   /** Who sent it: answers wake this session, and only this agent may update it. */
   agentId?: string;
   sessionKey?: string;
