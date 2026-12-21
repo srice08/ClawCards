@@ -52,8 +52,11 @@ nothing in a card that you wouldn't put in a text to that chat.
    conversation you're in, the card is queued and goes right after your
    reply, so what they should read before tapping goes in the reply. Never
    reply `NO_REPLY` after a card. If its template needs a code (an approval's
-   `[CODE]`), the card goes only if your reply includes it. To another chat
-   (`chat`), the card goes at once, with an optional `text` just before it.
+   `[CODE]`), the card goes only if your reply includes it. A turn that no
+   message started (a tap woke you) can't hold a card for your reply: there it
+   goes at once, and one that needs a code needs `text`, as the result says. To
+   another chat (`chat`), the card goes at once, with an optional `text` just
+   before it.
    Don't wait for the answer; end your turn. If a send fails at once, the
    result says what reached the chat and what to reply; a queued card that
    can't go after your reply (the reply didn't name its code, or the send
@@ -73,8 +76,8 @@ nothing in a card that you wouldn't put in a text to that chat.
 5. **Act on it**, then **close the card** with `clawcards_update`: the same `id`
    and `summary`, `"actions": []`, and a header badge with the outcome. If the
    send or the answer said the card **can't be updated**, reply in a message
-   instead. In the conversation you're in, an update also goes right after
-   your reply, and Messages shows it at the bottom: an unchanged update brings
+   instead. When you're answering a message, an update to a card with buttons also
+   goes right after your reply (live status with none shows at once), and Messages shows it at the bottom: an unchanged update brings
    an open card back under the reply that restates it.
 
 For live status, call `clawcards_update` each time the state changes, and close

@@ -305,14 +305,20 @@ agent's own reply is the text. `before_tool_call` gives each call its run;
 the cards require (an approval's `[CODE]`; it never edits the reply);
 `message_sent` carries no run (seen live in 0.1.0-beta.6's log-only probe), so
 the first message sent in that session after arming decides: sent within
-60 s and naming the same code, and the batch goes after a 1.5 s quiet window,
+60 s, matching the run's own reply text and naming the code, and the batch goes
+after a 3 s quiet window,
 closing updates first and the new card last; anything else disarms it, and it
 expires unsent (10 min unarmed), freeing the id. Each item ends one way under a
 claim in the gateway's store; a sweep retires cards a restart left queued. A
 queued update records its version only when it goes; the version sent this way
 is marked, and its taps say `"followedReply": true`. `text` is refused for the
 current conversation, one new card per turn. Cards to another chat, and calls
-with no run (a gateway without these hooks), keep the immediate path. Outside
+with no run (a gateway without these hooks), keep the immediate path. So does
+a turn no message started (`requesterSenderId` absent: a tap's wake, a
+heartbeat): OpenClaw delivers its reply with no `reply_payload_sending`, so
+nothing would send what waited, and a reply there is optional, so nothing goes
+twice. (Not the tool hook's `requester`: Tool Search drops it.) An immediate
+card whose lead text named its code is marked like one that followed a reply. Outside
 the gateway (`registrationMode` other than `full`, e.g. listing CLI commands)
 only the tools are declared and the runtime isn't read.
 

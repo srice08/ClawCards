@@ -861,7 +861,7 @@ describe("lead text", () => {
     resetCalls();
     const { tools } = load({ ...configured, pinnedTemplates: [pinFile(withRule())] });
     const t = tools(inIMessage());
-    assert.match(String((await call(t.clawcards_send, { template: "approval", vars })).error), /can't wait for your reply .*pass what it asks as `text`, including "\[K7QM\]": it goes just before the card/);
+    assert.match(String((await call(t.clawcards_send, { template: "approval", vars })).error), /can't wait for your reply, so pass what it asks as `text`, including "\[K7QM\]": it goes just before the card/);
     for (const tool of [t.clawcards_send, t.clawcards_validate]) {
       assert.match(String((await call(tool, { template: "approval", vars, text: "Approve the flight change?" })).error),
         /needs `text` to include "\[K7QM\]"/);

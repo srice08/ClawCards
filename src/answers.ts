@@ -106,7 +106,7 @@ export type Answer = {
   /** The template the tapped version was filled from, and whether it was pinned. */
   template?: string;
   pinned?: true;
-  /** The tapped version went right after a reply of its turn that named what it required (after-reply.ts). */
+  /** The tapped version went right after a delivered message that named what it required. */
   followedReply?: true;
 };
 

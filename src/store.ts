@@ -17,7 +17,7 @@ export type CardVersion = {
   /** The template this version was filled from, if any, and whether it was the operator's pinned one. */
   template?: string;
   pinned?: true;
-  /** Sent after a reply of its run that named what it required (after-reply.ts). */
+  /** Sent after a delivered message that named what it required: the agent's reply (after-reply.ts) or its lead text. */
   led?: true;
 };
 

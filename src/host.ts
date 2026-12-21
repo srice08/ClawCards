@@ -26,6 +26,8 @@ export type ToolContext = {
   sessionKey?: string;
   sessionId?: string;
   messageChannel?: string;
+  /** Who sent the message this turn answers; absent when none did (a wake, a heartbeat). */
+  requesterSenderId?: string;
   deliveryContext?: DeliveryContext;
   senderIsOwner?: boolean;
 };

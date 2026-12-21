@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import type { Config } from "./config.ts";
 import type { KeyedStore, PluginLogger } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
+import { HIDDEN } from "./hidden.ts";
 import { withCardLock } from "./locks.ts";
 import { keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import type { ChatTarget } from "./targets.ts";
@@ -43,7 +44,11 @@ type Common = {
 };
 export type Item =
   | (Common & { kind: "send" })
-  | (Common & { kind: "update"; version: CardVersion; closing: boolean });
+  | (Common & {
+    kind: "update"; version: CardVersion; closing: boolean;
+    /** The card's nextVersion when queued: if it has moved on, this update is stale. */
+    base: number;
+  });
 
 type Batch = {
   seq: number;
@@ -86,17 +91,21 @@ export function resetAfterReply() {
   finished.clear();
 }
 
-const words = (s: string) => s.split(/\s+/).filter(Boolean).slice(0, 400);
+const MAX_WORDS = 2000; // the comparison below is quadratic
+const words = (s: string) => s.split(/\s+/).filter(Boolean);
 /**
- * Whether a delivered message is this payload: most of its words, in order.
- * Another plugin may rewrite a few words on the way out (one that swaps
- * placeholders for names, say), so equality is too strict.
+ * Whether a delivered message is this payload, or a piece of it if the channel
+ * split a long one. Another plugin may rewrite a few words on the way out (one
+ * that swaps placeholders for names, say), so equality is too strict. A piece
+ * of under 5 words proves little: it counts only once the reply has begun.
  */
-export function samePayload(payload: string, delivered: string): boolean {
-  if (payload === delivered) return true;
+export function samePayload(payload: string, delivered: string, begun = false): boolean {
   const a = words(payload);
   const b = words(delivered);
   if (!a.length || !b.length) return false;
+  if (a.join(" ") === b.join(" ")) return true;
+  if ((begun || b.length >= 5) && ` ${a.join(" ")} `.includes(` ${b.join(" ")} `)) return true;
+  if (a.length > MAX_WORDS || b.length > MAX_WORDS) return false;
   const row = new Array<number>(b.length + 1).fill(0);
   for (let i = 1; i <= a.length; i++) {
     let diag = 0;
@@ -107,9 +116,7 @@ export function samePayload(payload: string, delivered: string): boolean {
     }
   }
   const common = row[b.length]!;
-  // The whole payload, give or take a few rewritten words…
   if (common / Math.max(a.length, b.length) >= 0.8) return true;
-  // …or one piece of it, if the channel split a long one into several messages.
   return b.length >= 5 && b.length < a.length && common / b.length >= 0.9;
 }
 
@@ -196,12 +203,14 @@ export function createOutbox(deps: OutboxDeps) {
   async function sendOne(runId: string, item: Item, config: Config) {
     const store = deps.store();
     const imsg = deps.imsg();
+    // Marked only if it required something and the reply named it (settleItems checked).
+    const led = item.needs !== undefined ? { led: true as const } : {};
     if (item.kind === "send") {
       const row = await store.lookup(item.cardId);
       if (row?.status !== "queued" || row.queue?.key !== item.key || row.queue.runId !== runId) {
         return log.warn(`clawcards: queued card ${item.cardId} is gone; not sent`);
       }
-      const versions = row.versions.map((v, i) => (i === row.versions.length - 1 ? { ...v, led: true as const } : v));
+      const versions = row.versions.map((v, i) => (i === row.versions.length - 1 ? { ...v, ...led } : v));
       const { queue: _q, ...rest } = row;
       const sending: SentCard = storable({ ...rest, status: "sending", sentAt: now(), updatedAt: now(), versions });
       await store.register(item.cardId, sending);
@@ -221,10 +230,13 @@ export function createOutbox(deps: OutboxDeps) {
     if (prior?.status !== "sent" || !prior.session || !prior.guid) {
       return log.warn(`clawcards: update to card ${item.cardId} not sent: the card can't be updated now`);
     }
+    if ((prior.nextVersion ?? 1) !== item.base) {
+      return log.info(`clawcards: update to card ${item.cardId} dropped, unsent (the card changed while it waited)`);
+    }
     const versions = prior.versions ?? [];
     const last = versions.at(-1);
     const same = last?.print === item.version.print;
-    const version: CardVersion = same ? { ...last!, led: true } : { ...item.version, n: prior.nextVersion ?? 1, led: true };
+    const version: CardVersion = same ? { ...last!, ...led } : { ...item.version, n: prior.nextVersion ?? 1, ...led };
     const next: SentCard = same
       ? { ...prior, versions: [...versions.slice(0, -1), version] }
       : { ...prior, versions: keepVersions([...versions, version]), nextVersion: version.n + 1 };
@@ -256,10 +268,14 @@ export function createOutbox(deps: OutboxDeps) {
 
   async function settleItems(b: Batch) {
     const config = deps.config();
-    const rank = (i: Item) => (i.kind === "update" && i.closing ? 0 : i.kind === "send" ? 1 : 2);
+    const rank = (i: Item) => (i.kind === "send" ? 2 : i.closing ? 0 : 1);
     for (const item of [...b.items].sort((x, y) => rank(x) - rank(y))) {
       if (!config || (item.needs !== undefined && !b.delivered.includes(item.needs))) {
         await expireItem(b.runId, item, "the reply didn't name it");
+        continue;
+      }
+      if (item.needs !== undefined && HIDDEN.test(b.delivered)) {
+        await expireItem(b.runId, item, "the reply has hidden characters or a direction override");
         continue;
       }
       try {
@@ -274,9 +290,17 @@ export function createOutbox(deps: OutboxDeps) {
   return {
     /** before_tool_call: which run each of our calls belongs to, per session. */
     beforeToolCall(event: { toolName?: string; runId?: string; toolCallId?: string }, ctx: { runId?: string; toolCallId?: string; sessionKey?: string }) {
+      const runId = event.runId ?? ctx.runId;
+      // Any tool call means what the run has said so far wasn't its reply yet.
+      const b = runId ? live(runId) : undefined;
+      if (b && b.sessionKey === ctx.sessionKey && (b.state === "armed" || b.state === "collecting")) {
+        b.state = "queued";
+        b.replies = [];
+        b.delivered = "";
+        schedule(b, QUEUE_TTL_MS, () => void expire(b, "no reply in time"));
+      }
       if (event.toolName !== "clawcards_send" && event.toolName !== "clawcards_update") return;
       const id = event.toolCallId ?? ctx.toolCallId;
-      const runId = event.runId ?? ctx.runId;
       if (!id || !runId || !ctx.sessionKey) return;
       const t = now();
       for (const [k, v] of calls) if (t - v.at > CALL_TTL_MS) calls.delete(k);
@@ -308,7 +332,7 @@ export function createOutbox(deps: OutboxDeps) {
     },
 
     /** Queues an item for the run; false if the run can't take it (another session's, or already replying). */
-    queue(runId: string, sessionKey: string, item: Omit<Common, "key"> & ({ kind: "send"; key: string } | { kind: "update"; version: CardVersion; closing: boolean })): boolean {
+    queue(runId: string, sessionKey: string, item: Omit<Common, "key"> & ({ kind: "send"; key: string } | { kind: "update"; version: CardVersion; closing: boolean; base: number })): boolean {
       const b = ensure(runId, sessionKey);
       if (!b || b.state !== "queued") return false;
       const key = item.kind === "send" ? item.key : `update:${b.seq}:${b.items.length}`;
@@ -327,7 +351,7 @@ export function createOutbox(deps: OutboxDeps) {
       if (event.kind === "tool") return;
       const b = live(event.runId ?? ctx.runId ?? "");
       if (!b) return;
-      if (typeof event.payload?.text === "string" && b.replies.length < 20) b.replies.push(normal(event.payload.text));
+      if (typeof event.payload?.text === "string" && b.replies.length < 500) b.replies.push(normal(event.payload.text));
       if (b.state !== "queued") return;
       b.state = "armed";
       b.armedAt = now();
@@ -343,7 +367,7 @@ export function createOutbox(deps: OutboxDeps) {
       for (const b of [...batches.values()]) {
         if (b.armedSession !== session || (b.state !== "armed" && b.state !== "collecting")) continue;
         // Another run's message in the session (a heartbeat, a tap's turn) isn't this reply.
-        if (!b.replies.some((r) => samePayload(r, content))) continue;
+        if (!b.replies.some((r) => samePayload(r, content, b.state === "collecting"))) continue;
         if (event.success === false) {
           // Before any of the reply arrived, nothing goes; after some did, what arrived decides.
           if (b.state === "armed") void expire(b, "its reply failed");

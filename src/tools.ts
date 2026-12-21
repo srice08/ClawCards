@@ -11,6 +11,7 @@ import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext,
 import { ImsgError, type Imsg } from "./imsg.ts";
 import type { Outbox } from "./after-reply.ts";
 import { withCardLock } from "./locks.ts";
+import { HIDDEN } from "./hidden.ts";
 import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
@@ -101,12 +102,6 @@ function idTaken(id: string, prior: SentCard | undefined): string {
 }
 
 /**
- * Control characters other than tab and line breaks, and format characters
- * (invisible ones, direction overrides, tags), except the joiner inside emoji.
- */
-const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u0085\u2028\u2029]|(?!\u200D)\p{Cf}/u;
-
-/**
  * The lead text to send, null for none, or why it can't go: a template may
  * require one, and require it to hold something (an approval's code), so the
  * card is never the only place what's being approved is shown.
@@ -183,6 +178,13 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   }
 
   return (ctx: ToolContext): AgentTool[] => {
+    /**
+     * The run whose reply a card can wait for: only one that answers a message.
+     * A turn a tap or a heartbeat woke delivers its reply without the hooks
+     * after-reply.ts needs, so there a card or update goes at once.
+     */
+    const repliedRun = (callId: string): string | null =>
+      ctx.sessionKey && ctx.requesterSenderId ? deps.outbox?.runOf(callId, ctx.sessionKey) ?? null : null;
     const validate: AgentTool = {
       name: "clawcards_validate",
       label: "Check a ClawCards card",
@@ -259,7 +261,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (!target) {
           return fail("No chat to send to: this conversation isn't iMessage. Pass `chat` (one of the plugin's recipients).");
         }
-        const runId = target.key === here?.key && ctx.sessionKey ? deps.outbox?.runOf(callId, ctx.sessionKey) ?? null : null;
+        const runId = target.key === here?.key ? repliedRun(callId) : null;
         if (runId && deps.outbox) {
           const outbox = deps.outbox;
           if (p.text !== undefined) {
@@ -309,10 +311,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             );
           });
         }
-        // Here with no run (a gateway without the hooks for it), the card can't wait for the reply.
+        // Here with no reply to wait for (a woken turn, or a gateway without the hooks).
         const rule0 = given.text;
         if (target.key === here?.key && p.text === undefined && rule0 && (rule0.required || rule0.includes !== undefined)) {
-          return fail(`Here the card can't wait for your reply (this gateway lacks the hooks for that), so pass what it asks as \`text\`${rule0.includes === undefined ? "" : `, including "${rule0.includes}"`}: it goes just before the card.`);
+          return fail(`On this turn the card can't wait for your reply, so pass what it asks as \`text\`${rule0.includes === undefined ? "" : `, including "${rule0.includes}"`}: it goes just before the card.`);
         }
         const text = leadText(p.text, given.text, given.made.template ?? "");
         if (isFailure(text)) return text;
@@ -332,7 +334,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           if (!textChat) return fail(`Nothing was sent: there's no chat ${target.raw} for the text. ${instead}`);
         }
 
-        const first: CardVersion = { ...cardVersion(card, 0), ...given.made };
+        // The text named what the template requires, and the card goes only once it's sent.
+        const led = text !== null && given.text?.includes !== undefined ? { led: true as const } : {};
+        const first: CardVersion = { ...cardVersion(card, 0), ...given.made, ...led };
         const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers());
         if (dead) return fail(dead);
 
@@ -436,7 +440,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       description:
         "Replace a card you sent, in place in the same bubble: live status (queued, 60%, done), or closing a card " +
         "after an answer (\"actions\": [] and a header badge with the outcome). Keep the same `id` and `summary`. " +
-        "In the conversation you're in, the update goes right after your reply (Messages shows it at the bottom): " +
+        "When you're answering a message, an update to a card with buttons goes right after your reply (Messages shows it at the bottom): " +
         "an unchanged update brings an open card back under the reply that restates it.",
       parameters: { type: "object", additionalProperties: false, properties: cardOrTemplate },
       async execute(callId, params, signal) {
@@ -518,13 +522,15 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const dead = deadButtons(prior, version, config, deps.answers());
           if (dead) return fail(dead);
           const here = currentChat(ctx);
-          const runId = here?.key === target.key && ctx.sessionKey ? deps.outbox?.runOf(callId, ctx.sessionKey) ?? null : null;
+          // Live status (no buttons before or after) shows as it happens, not after the reply.
+          const status = !version.offers.length && !last?.offers.length;
+          const runId = here?.key === target.key && !status ? repliedRun(callId) : null;
           if (runId && deps.outbox) {
             // Recorded only when it goes, so one that never goes leaves the card as he sees it.
             const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
             if (!deps.outbox.queue(runId, ctx.sessionKey!, {
               kind: "update", cardId: card.id, target, url, summary: card.summary,
-              version, closing: version.offers.length === 0, ...(needs !== undefined ? { needs } : {}),
+              version, closing: version.offers.length === 0, base: number, ...(needs !== undefined ? { needs } : {}),
             })) {
               return fail("Your reply is already going out, so this update can't follow it. Make it in a later turn.");
             }
