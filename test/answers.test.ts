@@ -575,6 +575,15 @@ describe("watcher", () => {
     assert.ok(!("template" in facts) && !("pinned" in facts), JSON.stringify(facts));
   });
 
+  test("remembers which action was tapped, for closing the card", async () => {
+    const s = setup();
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    const [saved] = (await s.stores.cards.entries()).map((e) => e.value);
+    assert.deepEqual(saved!.answered, { n: 0, actionId: "yes" });
+  });
+
   test("followedReply is per version: only the version sent after its reply says so", async () => {
     const ledV = { ...cardVersion(card(), 0), led: true as const };
     const laterV = cardVersion(card({ summary: "Dinner on Friday? (edited)" }), 1);

@@ -19,6 +19,8 @@ export type CardVersion = {
   pinned?: true;
   /** Sent after a delivered message that named what it required: the agent's reply (after-reply.ts) or its lead text. */
   led?: true;
+  /** The card on record, closed with an outcome: a later outcome can start from it again. */
+  closed?: true;
 };
 
 export type SentCard = {
@@ -52,6 +54,12 @@ export type SentCard = {
   sentAt: number;
   updatedAt: number;
   updates: number;
+  /** The card as last sent with its buttons: what closing it with an outcome starts from. */
+  card?: Record<string, unknown>;
+  /** What it asked was replaced or withdrawn: still on show, but its taps approve nothing. */
+  voided?: true;
+  /** The action last counted as an answer, and the version it was on. */
+  answered?: { n: number; actionId: string };
 };
 
 /**

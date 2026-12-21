@@ -7,7 +7,7 @@
 // and what they typed; everything else in the event is our own record.
 
 import { createHash } from "node:crypto";
-import { canonicalJson } from "./card.ts";
+import { canonicalJson, OUTCOME_ID } from "./card.ts";
 import type { DeliveryContext } from "./host.ts";
 import type { CardVersion, SentCard } from "./store.ts";
 import { chatKey, normalizeHandle } from "./targets.ts";
@@ -108,6 +108,8 @@ export type Answer = {
   pinned?: true;
   /** The tapped version went right after a delivered message that named what it required. */
   followedReply?: true;
+  /** What the card asked was replaced or withdrawn before this tap. */
+  voided?: true;
 };
 
 export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
@@ -146,6 +148,7 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
 
   const result = isObject(row.card.result) ? row.card.result : null;
   if (!result || typeof result.actionId !== "string") return ignore("no answer in it");
+  if (result.actionId === OUTCOME_ID) return ignore("it's a card we closed, not an answer");
 
   // Which version they were looking at; among identical ones, the newest. An
   // unknown print is a version too old to be on record, or the app encoding
@@ -159,6 +162,9 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   const known = versions.findLast((v) => v.print === print);
   const version = known ?? versions.findLast(offering);
   const uncertain = !known && latest?.n !== 0;
+  // Our own closed card may name the action that was tapped. One we can't match
+  // to a version, on a card we've closed, is that, not a guess worth a turn.
+  if (uncertain && latest?.closed && row.fromMe) return ignore("it's a card we closed, not an answer");
   const offer = version?.offers.find((o) => o.id === result.actionId);
   if (!latest || !version || !offer) return ignore("not an action the card offered");
   if (version.exp !== undefined && row.sentAt > version.exp) return ignore("answered after the card expired");
@@ -177,8 +183,9 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
       version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
       // From our record of that version; a guessed version vouches for nothing.
       ...(version.template && !uncertain ? { template: version.template } : {}),
-      ...(version.pinned && !uncertain ? { pinned: true as const } : {}),
-      ...(version.led && !uncertain ? { followedReply: true as const } : {}),
+      ...(record.voided ? { voided: true as const } : {}),
+      ...(version.pinned && !uncertain && !record.voided ? { pinned: true as const } : {}),
+      ...(version.led && !uncertain && !record.voided ? { followedReply: true as const } : {}),
     },
   };
 }
@@ -223,13 +230,15 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
     `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
     JSON.stringify(facts, null, 1),
     "This counts as a text reply from that person, no more. `values` is what they entered.",
-    ...(answer.uncertain
+    ...(answer.voided
+      ? ["What this card asked was replaced or withdrawn before they tapped, so it approves nothing. Say so, and close the card with the outcome Replaced."]
+      : answer.uncertain
       ? ["It's not certain which version of the card they tapped, so the button may have said something else. Check with them before doing anything that matters."]
       : answer.superseded
       ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
       : []),
     record.session
-      ? `Act on it, then show the outcome by updating card "${record.cardId}" with clawcards_update (buttons removed, a badge with the result).`
+      ? `Act on it, then show the outcome on the card: clawcards_update with id "${record.cardId}" and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.`
       : "Act on it, then reply in a message: this card can't be updated.",
   ].join("\n");
 }

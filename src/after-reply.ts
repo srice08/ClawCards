@@ -48,6 +48,8 @@ export type Item =
     kind: "update"; version: CardVersion; closing: boolean;
     /** The card's nextVersion when queued: if it has moved on, this update is stale. */
     base: number;
+    /** The card to keep on record, unless this only closes it. */
+    card?: Record<string, unknown>;
   });
 
 type Batch = {
@@ -231,7 +233,7 @@ export function createOutbox(deps: OutboxDeps) {
     if (prior?.status !== "sent" || !prior.session || !prior.guid) {
       return log.warn(`clawcards: update to card ${item.cardId} not sent: the card can't be updated now`);
     }
-    if ((prior.nextVersion ?? 1) !== item.base) {
+    if ((prior.nextVersion ?? 1) !== item.base || (prior.voided && !item.closing)) {
       return log.info(`clawcards: update to card ${item.cardId} dropped, unsent (the card changed while it waited)`);
     }
     const versions = prior.versions ?? [];
@@ -241,6 +243,7 @@ export function createOutbox(deps: OutboxDeps) {
     const next: SentCard = same
       ? { ...prior, versions: [...versions.slice(0, -1), version] }
       : { ...prior, versions: keepVersions([...versions, version]), nextVersion: version.n + 1 };
+    if (item.card) next.card = item.card;
     // Recorded before sending, as an immediate update is: it can be tapped before imsg returns.
     await store.register(item.cardId, storable(next));
     try {
@@ -332,8 +335,14 @@ export function createOutbox(deps: OutboxDeps) {
       if (b) b.sendReserved = false;
     },
 
+    /** The card an update already queued in this run will show, if any. */
+    queuedCard(runId: string, cardId: string): Record<string, unknown> | undefined {
+      const item = live(runId)?.items.find((i) => i.kind === "update" && i.cardId === cardId);
+      return item?.kind === "update" ? item.card : undefined;
+    },
+
     /** Queues an item for the run; false if the run can't take it (another session's, or already replying). */
-    queue(runId: string, sessionKey: string, item: Omit<Common, "key"> & ({ kind: "send"; key: string } | { kind: "update"; version: CardVersion; closing: boolean; base: number })): boolean {
+    queue(runId: string, sessionKey: string, item: Omit<Common, "key"> & ({ kind: "send"; key: string } | { kind: "update"; version: CardVersion; closing: boolean; base: number; card?: Record<string, unknown> })): boolean {
       const b = ensure(runId, sessionKey);
       if (!b || b.state !== "queued") return false;
       const key = item.kind === "send" ? item.key : `update:${b.seq}:${b.items.length}`;

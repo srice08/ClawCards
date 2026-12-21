@@ -192,6 +192,35 @@ export function canonicalJson(card: unknown): string {
  */
 export function cardUrl(card: unknown): string {
   validateCard(card);
+  return encode(card);
+}
+
+/** The id of the action a closed card shows as its answer. */
+export const OUTCOME_ID = "clawcards-outcome";
+
+/**
+ * A card as it was sent, closed: the app draws an answered card with the
+ * answer in place of its buttons, so this one is "answered" with a label of
+ * ours ("Approved"). Its own actions stay, for the rows that name them, and the
+ * one that was tapped carries the label, so the app still ticks its row. No
+ * `exp`: a closed card doesn't expire. Returns the card and its URL.
+ */
+export function closedCard(sent: Card, label: string, bad: boolean, at: number, tapped?: string): { card: Card; url: string } {
+  const { exp: _, ...rest } = sent as Card & { exp?: number };
+  const actions = (rest.actions as Node[]).filter((a) => a.id !== OUTCOME_ID);
+  const id = actions.some((a) => a.id === tapped) ? tapped! : OUTCOME_ID;
+  const shown = { id, label, kind: "confirm", ...(bad ? { destructive: true } : {}) };
+  const card = {
+    ...rest,
+    actions: id === OUTCOME_ID ? [...actions, shown] : actions.map((a) => (a.id === id ? shown : a)),
+  } as unknown as Card;
+  validateCard(card);
+  const renderer = typeof card.minRenderer === "number" ? card.minRenderer : 1;
+  const answered = { ...card, result: { actionId: id, renderer, at: Math.floor(at) } } as unknown as Card;
+  return { card: answered, url: encode(answered) };
+}
+
+function encode(card: Card): string {
   const data = Buffer.from(canonicalJson(card), "utf8");
   if (data.length > MAX_CARD_JSON) {
     throw new CardError(`card JSON is ${data.length} bytes; the cap is ${MAX_CARD_JSON}`);

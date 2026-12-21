@@ -5,7 +5,7 @@
 // can correct itself; only bugs throw.
 
 import { cardVersion, fingerprint } from "./answers.ts";
-import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./card.ts";
+import { CardError, cardErrors, cardUrl, closedCard, DEFLATE, MAX_URL, type Card } from "./card.ts";
 import type { Config } from "./config.ts";
 import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
@@ -67,6 +67,32 @@ const textParam = {
     "Only for a card to another chat (`chat`): a plain message sent there just before the card. " +
     "For the conversation you're in, leave it out: your reply is the text, and the card goes right after it.",
 };
+
+/** The most characters an outcome's label may have: it's drawn on one line. */
+const MAX_OUTCOME = 24;
+type Closing = { id: string; label: string; bad: boolean; void?: true };
+
+/** What `id` and `outcome` ask for, null when neither is given, or why they can't be used. */
+function closingFrom(params: unknown): Closing | null | ToolResult<Details> {
+  const p = (params ?? {}) as { id?: unknown; outcome?: unknown; void?: unknown; card?: unknown; template?: unknown; vars?: unknown };
+  if (p.id === undefined && p.outcome === undefined && p.void === undefined) return null;
+  if (p.card !== undefined || p.template !== undefined || p.vars !== undefined) {
+    return fail("Give either `id` and `outcome` (to close the card as it was sent), or the new `card` or `template`, not both.");
+  }
+  if (typeof p.id !== "string" || !isStoreKey(p.id)) return fail("Closing a card needs its `id`, as it was sent.");
+  if (p.void !== undefined) {
+    if (p.void !== true || p.outcome !== undefined) return fail("`void` is only ever true, and goes with `id` alone.");
+    return { id: p.id, label: "", bad: false, void: true };
+  }
+  const o = p.outcome as { label?: unknown; tone?: unknown } | undefined;
+  if (typeof o !== "object" || o === null) return fail('Closing a card needs an `outcome`, such as {"label": "Approved"}.');
+  const label = typeof o.label === "string" ? o.label.trim() : "";
+  if (!label || [...label].length > MAX_OUTCOME || HIDDEN.test(label) || /[\r\n\t]/.test(label)) {
+    return fail(`\`outcome.label\` is one or two plain words for what happened, at most ${MAX_OUTCOME} characters.`);
+  }
+  if (o.tone !== undefined && o.tone !== "good" && o.tone !== "bad") return fail('`outcome.tone` is "good" (the default) or "bad".');
+  return { id: p.id, label, bad: o.tone === "bad" };
+}
 
 /** Where a version came from, as recorded with it. */
 type Made = { template?: string; pinned?: true };
@@ -177,6 +203,25 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     };
   }
 
+  /**
+   * A line naming the pinned cards still waiting for an answer in this chat, for
+   * the agent to void if the one it's sending replaces them. Never voided here:
+   * more than one can be open on purpose.
+   */
+  async function stillOpen(ctx: ToolContext, chatKey: string, made: Made, id: string): Promise<string> {
+    if (!made.pinned) return "";
+    const t = now() / 1000;
+    const open = (await deps.store().entries()).map((e) => e.value).filter((c) => {
+      const last = c.versions?.at(-1);
+      return c.cardId !== id && c.status === "sent" && !c.voided && c.chatKey === chatKey && c.origin?.pinned
+        && (c.agentId ?? null) === (ctx.agentId ?? null)
+        && !!last?.offers.length && c.answered?.n !== last.n && (last.exp === undefined || last.exp > t);
+    });
+    if (!open.length) return "";
+    const ids = open.slice(-5).map((c) => c.cardId).join(", ");
+    return ` Still open here: ${ids}. If this replaces ${open.length === 1 ? "it, void it" : "any, void those"} with clawcards_update (\`id\` and \`void\`: true).`;
+  }
+
   return (ctx: ToolContext): AgentTool[] => {
     /**
      * The run whose reply a card can wait for: only one that answers a message.
@@ -284,7 +329,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
               ...(rule?.includes !== undefined ? { leadIncludes: rule.includes } : {}),
               deliveryContext: replyRoute(ctx),
-              versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
+              versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0, card,
             });
             let reserved = false;
             try {
@@ -306,7 +351,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               ? ` It goes only if your reply includes "${rule.includes}": write the whole of what it asks there.`
               : "";
             return result(
-              `Card "${card.id}" is queued: it goes right after your reply.${must} Write your reply now as you would without a card; don't describe the card, and never reply NO_REPLY.`,
+              `Card "${card.id}" is queued: it goes right after your reply.${must} Write your reply now as you would without a card; don't describe the card, and never reply NO_REPLY.${await stillOpen(ctx, target.key, given.made, card.id).catch(() => "")}`,
               { ok: true, queued: true, cardId: card.id },
             );
           });
@@ -349,7 +394,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
             ...(given.text?.includes !== undefined ? { leadIncludes: given.text.includes } : {}),
             ...(target.key === here?.key ? { deliveryContext: replyRoute(ctx) } : {}),
-            versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
+            versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0, card,
           });
           // If the gateway stops mid-send, this counts as "unknown" once a send
           // would have ended: the card may have arrived, and can be answered.
@@ -427,7 +472,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               : "");
           const both = text === null ? "" : "the text and ";
           const done = text === null ? "" : " Both are in the chat: don't repeat the text in your reply.";
-          return result(`Sent ${both}card "${card.id}".${done}${caveat}`, {
+          return result(`Sent ${both}card "${card.id}".${done}${caveat}${await stillOpen(ctx, target.key, given.made, card.id).catch(() => "")}`, {
             ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session), ...(text === null ? {} : { textGuid }),
           });
         });
@@ -439,19 +484,40 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       label: "Update a ClawCards card",
       description:
         "Replace a card you sent, in place in the same bubble: live status (queued, 60%, done), or closing a card " +
-        "after an answer (\"actions\": [] and a header badge with the outcome). Keep the same `id` and `summary`. " +
+        "once it's answered or settled. To close one, give its `id` and an `outcome`: the card stays as it was, with that status where its buttons were. " +
+        "When a newer card replaces what it asked, give its `id` and `void`: true instead: nothing is sent, and its buttons stop counting. " +
+        "For any other change give the whole card, with the same `id` and `summary`. " +
         "When you're answering a message, an update to a card with buttons goes right after your reply (Messages shows it at the bottom): " +
         "an unchanged update brings an open card back under the reply that restates it.",
-      parameters: { type: "object", additionalProperties: false, properties: cardOrTemplate },
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ...cardOrTemplate,
+          id: { type: "string", description: "With `outcome` or `void`: the id of the sent card." },
+          void: { type: "boolean", description: "true when what the card asked was replaced or withdrawn: recorded, nothing sent." },
+          outcome: {
+            type: "object",
+            additionalProperties: false,
+            required: ["label"],
+            properties: {
+              label: { type: "string", description: "What happened, in one or two words: Approved, Declined, Deleted, Kept, Failed." },
+              tone: { type: "string", enum: ["good", "bad"], description: "\"bad\" (red) for declined, deleted or failed; otherwise leave it out." },
+            },
+          },
+        },
+      },
       async execute(callId, params, signal) {
         if (!deps.config) return notConfigured();
         const config = deps.config;
         if ((params as { text?: unknown })?.text !== undefined) {
           return fail("clawcards_update changes the card in place and sends no text: put any message in your reply.");
         }
-        const given = await cardFrom(params);
+        const closing = closingFrom(params);
+        if (isFailure(closing)) return closing;
+        const given = closing ? { card: undefined, made: {} as Made, text: undefined } : await cardFrom(params);
         if (isFailure(given)) return given;
-        const packed = pack(given.card);
+        const packed = closing ? { card: { id: closing.id } as Card, url: "" } : pack(given.card);
         if (isFailure(packed)) return packed;
         let card = packed.card;
         let url = packed.url;
@@ -460,6 +526,32 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const store = deps.store();
           const prior = asOfNow(await store.lookup(card.id), config);
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
+          const here = currentChat(ctx);
+          const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
+          let base: Record<string, unknown> | undefined; // what an outcome closes
+          if (closing && prior.status === "sent") {
+            if (!prior.card) {
+              return fail(`Card "${card.id}" was sent before outcomes were kept: close it with the whole \`card\`, "actions": [] and a header badge.`);
+            }
+            try {
+              // An update queued earlier in this turn is what the card would show.
+              const waiting = runId ? deps.outbox?.queuedCard(runId, card.id) : undefined;
+              const shown = prior.versions?.at(-1);
+              if (!waiting && !shown?.closed && shown?.print !== fingerprint(prior.card)) {
+                return fail(`Card "${card.id}" shows something else now than when it had buttons: close it with the whole \`card\` as it should look, "actions": [] and a header badge.`);
+              }
+              base = waiting ?? prior.card;
+              if (cardVersion(base, 0).inputs.length) {
+                return fail(`Card "${card.id}" has inputs they may have filled in, and an outcome wouldn't show them: close it with the whole \`card\`, showing what they chose, "actions": [] and a header badge.`);
+              }
+              const asked = prior.versions?.findLast((v) => v.offers.length);
+              const tapped = prior.answered && prior.answered.n === asked?.n ? prior.answered.actionId : undefined;
+              ({ card, url } = closedCard(base as Card, closing.label, closing.bad, now() / 1000, tapped));
+            } catch (e) {
+              if (e instanceof CardError) return fail(`Card "${card.id}" can't show an outcome (${e.message}): close it with the whole \`card\`, "actions": [] and a header badge.`);
+              throw e;
+            }
+          }
           if (prior.status === "queued") {
             return fail(`Card "${card.id}" hasn't gone yet: it's queued to go after your reply, and can't be changed before then. Leave it, or update it in a later turn.`);
           }
@@ -470,6 +562,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // Fail closed: a missing agent id on either side matches only another missing one.
           if ((prior.agentId ?? null) !== (ctx.agentId ?? null)) {
             return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
+          }
+          if (closing?.void) {
+            await store.register(card.id, storable({ ...prior, voided: true }));
+            return result(`Card "${card.id}" is void: nothing was sent, and a tap on it now approves nothing.`, { ok: true, cardId: card.id, voided: true });
           }
           if (!prior.session || !prior.guid) return fail(`Card "${card.id}" can't be updated in place: imsg didn't return its session.`);
           // A template whose text must name something (an approval's code) can't
@@ -512,25 +608,29 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // A version is trusted for what it was made from, not what came before:
           // a hand-written update to a pinned template's card isn't pinned. (An
           // update identical to the last version is that version, as it was.)
-          const version: CardVersion = { ...cardVersion(card, number), ...made };
+          const version: CardVersion = { ...cardVersion(card, number), ...made, ...(closing ? { offers: [], inputs: [], closed: true as const } : {}) };
           // A card whose text had to name something keeps its buttons only for
           // what it named: any other update to it (freehand, another template)
           // may close it but not ask anything new.
           if (prior.leadIncludes !== undefined && given.text?.includes !== prior.leadIncludes && version.offers.length) {
             return fail(`Card "${card.id}" was sent with a text that had to include "${prior.leadIncludes}". Update it only from the same template and vars, or close it with "actions": []; to ask something new, send a new card after a reply that names it.`);
           }
+          if (prior.voided && version.offers.length) {
+            return fail(`Card "${card.id}" is void: what it asked was replaced or withdrawn. Close it with an outcome, or ask again with a new card.`);
+          }
           const dead = deadButtons(prior, version, config, deps.answers());
           if (dead) return fail(dead);
-          const here = currentChat(ctx);
           // Live status (no buttons before or after) shows as it happens, not after the reply.
           const status = !version.offers.length && !last?.offers.length;
-          const runId = here?.key === target.key && !status ? repliedRun(callId) : null;
-          if (runId && deps.outbox) {
+          // What a later outcome starts from: the card with its buttons, or a
+          // status card, but not one that only closed it.
+          const keep = !closing && (version.offers.length > 0 || !versions.some((v) => v.offers.length));
+          if (runId && !status && deps.outbox) {
             // Recorded only when it goes, so one that never goes leaves the card as he sees it.
             const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
             if (!deps.outbox.queue(runId, ctx.sessionKey!, {
               kind: "update", cardId: card.id, target, url, summary: card.summary,
-              version, closing: version.offers.length === 0, base: number, ...(needs !== undefined ? { needs } : {}),
+              version, closing: version.offers.length === 0, base: number, ...(keep ? { card } : base ? { card: base } : {}), ...(needs !== undefined ? { needs } : {}),
             })) {
               return fail("Your reply is already going out, so this update can't follow it. Make it in a later turn.");
             }
@@ -544,8 +644,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           }
           const same = versions.at(-1)?.print === version.print;
           const next: SentCard = same
-            ? prior
+            ? { ...prior }
             : { ...prior, versions: keepVersions([...versions, version]), nextVersion: number + 1 };
+          if (keep) next.card = card;
           await store.register(card.id, next);
           try {
             await deps.imsg().sendBalloon(
