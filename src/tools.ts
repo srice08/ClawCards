@@ -9,6 +9,9 @@ import { CardError, cardErrors, cardUrl, DEFLATE, MAX_URL, type Card } from "./c
 import type { Config } from "./config.ts";
 import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
+import type { Outbox } from "./after-reply.ts";
+import { withCardLock } from "./locks.ts";
+import { HIDDEN } from "./hidden.ts";
 import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
@@ -33,10 +36,10 @@ export type ToolDeps = {
   /** A chat's guid from its chat.db row id, for a text to a chat_id:N target. */
   chatGuid: (rowid: number) => Promise<string | null>;
   logger: PluginLogger;
-  /** Whether answers to cards can reach an agent here. */
-  answers: boolean;
-  /** Log-only diagnostics (probe.ts); absent in tests that don't need it. */
-  probe?: Pick<import("./probe.ts").Probe, "sent">;
+  /** Whether answers to cards can reach an agent here (asked when needed: the runtime isn't read at register). */
+  answers: () => boolean;
+  /** Cards for the conversation being answered wait here for the reply (after-reply.ts). */
+  outbox?: Outbox;
   now?: () => number;
 };
 
@@ -61,8 +64,8 @@ export const MAX_TEXT = 8000;
 const textParam = {
   type: "string",
   description:
-    "A plain message sent just before the card, to the same chat: what they should read before tapping, such as a proposal in full. " +
-    "The card then carries only the gist and the buttons. Once both are sent, don't repeat the text in your reply.",
+    "Only for a card to another chat (`chat`): a plain message sent there just before the card. " +
+    "For the conversation you're in, leave it out: your reply is the text, and the card goes right after it.",
 };
 
 /** Where a version came from, as recorded with it. */
@@ -90,18 +93,13 @@ function pack(card: unknown): { url: string; card: Card } | ToolResult<Details> 
 }
 
 function idTaken(id: string, prior: SentCard | undefined): string {
+  if (prior?.status === "queued") return `Card "${id}" is queued to go after your reply; use a new id for another card.`;
   if (prior?.status === "sending") return `Card "${id}" is being sent right now; wait for that, or use a new id.`;
   if (prior?.status === "unknown") {
     return `A card with id "${id}" may already have arrived (its send didn't confirm). Use a new id for a new card.`;
   }
   return `A card with id "${id}" was already sent. To change it, call clawcards_update with that id; for a new card, use a new id.`;
 }
-
-/**
- * Control characters other than tab and line breaks, and format characters
- * (invisible ones, direction overrides, tags), except the joiner inside emoji.
- */
-const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u0085\u2028\u2029]|(?!\u200D)\p{Cf}/u;
 
 /**
  * The lead text to send, null for none, or why it can't go: a template may
@@ -150,21 +148,10 @@ function deadButtons(card: { chatKey: string; sessionKey?: string }, version: Ca
   return "In a group chat only the plugin's owners can answer a card, and none are set, so these buttons would do nothing. The owner can set plugins.entries.clawcards.config.owners, or send the card without buttons.";
 }
 
-/** Serialize work per card id, so two updates to one card can't interleave. */
-function makeLocks() {
-  const tails = new Map<string, Promise<unknown>>();
-  return <T>(key: string, work: () => Promise<T>): Promise<T> => {
-    const run = (tails.get(key) ?? Promise.resolve()).then(work, work);
-    const tail = run.catch(() => {});
-    tails.set(key, tail);
-    void tail.then(() => tails.get(key) === tail && tails.delete(key));
-    return run;
-  };
-}
-
 export function createToolFactory(deps: ToolDeps): ToolFactory {
   const now = deps.now ?? Date.now;
-  const lock = makeLocks();
+  // Per card id, shared with cards going after a reply, so their writes can't interleave.
+  const lock = withCardLock;
   const asOfNow = (card: SentCard | undefined, config: Config) => card && current(card, now(), sendingMs(config));
   const notConfigured = () =>
     fail(`ClawCards isn't configured yet, so it can't send: ${deps.configProblems.join("; ")}. Then restart the gateway.`);
@@ -191,6 +178,13 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   }
 
   return (ctx: ToolContext): AgentTool[] => {
+    /**
+     * The run whose reply a card can wait for: only one that answers a message.
+     * A turn a tap or a heartbeat woke delivers its reply without the hooks
+     * after-reply.ts needs, so there a card or update goes at once.
+     */
+    const repliedRun = (callId: string): string | null =>
+      ctx.sessionKey && ctx.requesterSenderId ? deps.outbox?.runOf(callId, ctx.sessionKey) ?? null : null;
     const validate: AgentTool = {
       name: "clawcards_validate",
       label: "Check a ClawCards card",
@@ -209,7 +203,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (isFailure(text)) return text;
         const rule = given.text;
         const note = raw === undefined && rule && (rule.required || rule.includes !== undefined)
-          ? ` To send it, clawcards_send needs \`text\`${rule.includes === undefined ? "" : ` that includes "${rule.includes}"`}.`
+          ? ` Sent here, it goes after your reply${rule.includes === undefined ? "" : `, and only if the reply includes "${rule.includes}"`}; to another chat it needs \`text\`${rule.includes === undefined ? "" : ` that includes it`}.`
           : "";
         const compressed = packed.url.startsWith(DEFLATE);
         return result(
@@ -226,8 +220,8 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         "Send a new ClawCards card into an iMessage chat, where the recipient's iPhone draws it with buttons. " +
         "Goes to the iMessage conversation you're in unless `chat` names another allowed chat. " +
         "Each card needs a new `id`; to change a sent card, use clawcards_update with the same id. " +
-        "Put what they should read first in `text`: it goes as a message just before the card. " +
-        "Without `text`, the card's summary is its text fallback. " +
+        "In the conversation you're in, the card waits and goes right after your reply: call this, then write your reply as usual " +
+        "(for a proposal or delete, the whole of it with its [CODE]); never reply NO_REPLY after it. " +
         "Don't wait for the answer: a tap starts a new turn here with what they chose.",
       parameters: {
         type: "object",
@@ -242,7 +236,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         },
       },
       async execute(callId, params, signal) {
-        const p = params as { chat?: unknown };
+        const p = params as { chat?: unknown; text?: unknown };
         if (!deps.config) return notConfigured();
         const config = deps.config;
         const given = await cardFrom(params);
@@ -267,7 +261,62 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (!target) {
           return fail("No chat to send to: this conversation isn't iMessage. Pass `chat` (one of the plugin's recipients).");
         }
-        const text = leadText((params as { text?: unknown }).text, given.text, given.made.template ?? "");
+        const runId = target.key === here?.key ? repliedRun(callId) : null;
+        if (runId && deps.outbox) {
+          const outbox = deps.outbox;
+          if (p.text !== undefined) {
+            return fail("Leave out `text` for the conversation you're in: write it as your reply instead. The card goes right after your reply.");
+          }
+          const first: CardVersion = { ...cardVersion(card, 0), ...given.made };
+          const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers());
+          if (dead) return fail(dead);
+          const rule = given.text;
+          // Taken before any await, so two cards called in parallel can't both get it.
+          const itemKey = outbox.reserveSend(runId, ctx.sessionKey!);
+          if (itemKey === null) {
+            return fail("You've already queued a card in this turn: one card goes after each reply. Send this one in a later turn.");
+          }
+          return lock(card.id, async () => {
+            const t = now();
+            const row: SentCard = storable({
+              cardId: card.id, status: "queued", chat: target.raw, chatKey: target.key, guid: "", session: "",
+              summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey, queue: { runId, key: itemKey },
+              ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
+              ...(rule?.includes !== undefined ? { leadIncludes: rule.includes } : {}),
+              deliveryContext: replyRoute(ctx),
+              versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0,
+            });
+            let reserved = false;
+            try {
+              reserved = await deps.store().registerIfAbsent(card.id, row);
+            } finally {
+              if (!reserved) outbox.releaseSend(runId);
+            }
+            if (!reserved) return fail(idTaken(card.id, asOfNow(await deps.store().lookup(card.id), config)));
+            const needs = rule?.includes;
+            if (!outbox.queue(runId, ctx.sessionKey!, {
+              kind: "send", key: itemKey, cardId: card.id, target, url: packed.url, summary: card.summary,
+              ...(needs !== undefined ? { needs } : {}),
+            })) {
+              await deps.store().delete(card.id);
+              outbox.releaseSend(runId);
+              return fail("Your reply is already going out, so this card can't follow it. Send it in a later turn.");
+            }
+            const must = rule?.includes !== undefined
+              ? ` It goes only if your reply includes "${rule.includes}": write the whole of what it asks there.`
+              : "";
+            return result(
+              `Card "${card.id}" is queued: it goes right after your reply.${must} Write your reply now as you would without a card; don't describe the card, and never reply NO_REPLY.`,
+              { ok: true, queued: true, cardId: card.id },
+            );
+          });
+        }
+        // Here with no reply to wait for (a woken turn, or a gateway without the hooks).
+        const rule0 = given.text;
+        if (target.key === here?.key && p.text === undefined && rule0 && (rule0.required || rule0.includes !== undefined)) {
+          return fail(`On this turn the card can't wait for your reply, so pass what it asks as \`text\`${rule0.includes === undefined ? "" : `, including "${rule0.includes}"`}: it goes just before the card.`);
+        }
+        const text = leadText(p.text, given.text, given.made.template ?? "");
         if (isFailure(text)) return text;
         // What to do with a text that didn't reach the chat: a reply goes to
         // this conversation, so only say so when that's where it was going.
@@ -285,8 +334,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           if (!textChat) return fail(`Nothing was sent: there's no chat ${target.raw} for the text. ${instead}`);
         }
 
-        const first: CardVersion = { ...cardVersion(card, 0), ...given.made };
-        const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers);
+        // The text named what the template requires, and the card goes only once it's sent.
+        const led = text !== null && given.text?.includes !== undefined ? { led: true as const } : {};
+        const first: CardVersion = { ...cardVersion(card, 0), ...given.made, ...led };
+        const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers());
         if (dead) return fail(dead);
 
         return lock(card.id, async () => {
@@ -368,7 +419,6 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             );
           }
           deps.logger.info(`clawcards: sent ${text === null ? "" : "text and "}card ${card.id}`);
-          if (target.key === here?.key) deps.probe?.sent(callId, ctx.sessionKey, given.text?.includes ?? null);
           const caveat =
             (sent.session ? "" : " imsg returned no session, so this card can't be updated in place.") +
             // chat_id:N doesn't say whether it's a group.
@@ -389,9 +439,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       label: "Update a ClawCards card",
       description:
         "Replace a card you sent, in place in the same bubble: live status (queued, 60%, done), or closing a card " +
-        "after an answer (\"actions\": [] and a header badge with the outcome). Keep the same `id` and `summary`.",
+        "after an answer (\"actions\": [] and a header badge with the outcome). Keep the same `id` and `summary`. " +
+        "When you're answering a message, an update to a card with buttons goes right after your reply (Messages shows it at the bottom): " +
+        "an unchanged update brings an open card back under the reply that restates it.",
       parameters: { type: "object", additionalProperties: false, properties: cardOrTemplate },
-      async execute(_id, params, signal) {
+      async execute(callId, params, signal) {
         if (!deps.config) return notConfigured();
         const config = deps.config;
         if ((params as { text?: unknown })?.text !== undefined) {
@@ -408,6 +460,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const store = deps.store();
           const prior = asOfNow(await store.lookup(card.id), config);
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
+          if (prior.status === "queued") {
+            return fail(`Card "${card.id}" hasn't gone yet: it's queued to go after your reply, and can't be changed before then. Leave it, or update it in a later turn.`);
+          }
           if (prior.status === "sending") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
           if (prior.status === "unknown") {
             return fail(`Card "${card.id}" can't be updated: its send didn't confirm, so there's nothing to replace. Send a new card with a new id.`);
@@ -420,7 +475,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // A template whose text must name something (an approval's code) can't
           // be re-filled to show something its lead text never named.
           if (given.text?.includes !== undefined && given.text.includes !== prior.leadIncludes) {
-            return fail(`Card "${card.id}" was sent with a text that didn't include "${given.text.includes}": send that as a new card, with its own \`text\`.`);
+            return fail(`Card "${card.id}" was sent with a text that didn't include "${given.text.includes}": send that as a new card, after a reply that names it.`);
           }
           const target = parseChatTarget(prior.chat);
           if (!target) return fail(`Card "${card.id}" has an unreadable chat on record.`);
@@ -462,10 +517,31 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // what it named: any other update to it (freehand, another template)
           // may close it but not ask anything new.
           if (prior.leadIncludes !== undefined && given.text?.includes !== prior.leadIncludes && version.offers.length) {
-            return fail(`Card "${card.id}" was sent with a text that had to include "${prior.leadIncludes}". Update it only from the same template and vars, or close it with "actions": []; to ask something new, send a new card with its own \`text\`.`);
+            return fail(`Card "${card.id}" was sent with a text that had to include "${prior.leadIncludes}". Update it only from the same template and vars, or close it with "actions": []; to ask something new, send a new card after a reply that names it.`);
           }
-          const dead = deadButtons(prior, version, config, deps.answers);
+          const dead = deadButtons(prior, version, config, deps.answers());
           if (dead) return fail(dead);
+          const here = currentChat(ctx);
+          // Live status (no buttons before or after) shows as it happens, not after the reply.
+          const status = !version.offers.length && !last?.offers.length;
+          const runId = here?.key === target.key && !status ? repliedRun(callId) : null;
+          if (runId && deps.outbox) {
+            // Recorded only when it goes, so one that never goes leaves the card as he sees it.
+            const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
+            if (!deps.outbox.queue(runId, ctx.sessionKey!, {
+              kind: "update", cardId: card.id, target, url, summary: card.summary,
+              version, closing: version.offers.length === 0, base: number, ...(needs !== undefined ? { needs } : {}),
+            })) {
+              return fail("Your reply is already going out, so this update can't follow it. Make it in a later turn.");
+            }
+            const must = needs !== undefined
+              ? ` It goes only if your reply includes "${needs}": restate what it asks there.`
+              : "";
+            return result(
+              `The update to card "${card.id}" is queued: it goes right after your reply, at the bottom of the chat.${must} Write your reply as usual; never reply NO_REPLY.`,
+              { ok: true, queued: true, cardId: card.id },
+            );
+          }
           const same = versions.at(-1)?.print === version.print;
           const next: SentCard = same
             ? prior
@@ -531,7 +607,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             ...(t.text ? { text: t.text } : {}),
           }));
           const needs = (r: Template["text"]) =>
-            !r ? "" : `; send with \`text\`${r.required ? " (required)" : ""}${r.includes ? ` that includes "${r.includes}"` : ""}`;
+            !r ? "" : `; goes after a reply${r.includes ? ` that includes "${r.includes}"` : ""} (to another chat: with \`text\`${r.includes ? " that includes it" : ""})`;
           const lines = templates.map((t) => `- ${t.name}${t.pinned ? " (pinned)" : ""}: ${t.description} [${t.vars.map((v) => v.name).join(", ")}]${needs(t.text)}`);
           return result(`${templates.length} template${templates.length === 1 ? "" : "s"}:\n${lines.join("\n")}`, { ok: true, templates });
         }

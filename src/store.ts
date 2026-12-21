@@ -17,12 +17,17 @@ export type CardVersion = {
   /** The template this version was filled from, if any, and whether it was the operator's pinned one. */
   template?: string;
   pinned?: true;
+  /** Sent after a delivered message that named what it required: the agent's reply (after-reply.ts) or its lead text. */
+  led?: true;
 };
 
 export type SentCard = {
   cardId: string;
-  /** "unknown": imsg may have delivered it (timeout, unreadable result); not updatable. */
-  status: "sending" | "sent" | "unknown";
+  /**
+   * "queued": waiting for the agent's reply (after-reply.ts); nothing sent yet.
+   * "unknown": imsg may have delivered it (timeout, unreadable result); not updatable.
+   */
+  status: "queued" | "sending" | "sent" | "unknown";
   /** The chat as named when sending, and its comparison key. */
   chat: string;
   chatKey: string;
@@ -37,6 +42,8 @@ export type SentCard = {
   /** Who sent it: answers wake this session, and only this agent may update it. */
   agentId?: string;
   sessionKey?: string;
+  /** For a queued card: the run whose reply it waits for, and its item there. */
+  queue?: { runId: string; key: string };
   /** Where the sending conversation's replies go, when the card went there too. */
   deliveryContext?: DeliveryContext;
   /** Oldest first, as many of the newest as keepVersions keeps. */

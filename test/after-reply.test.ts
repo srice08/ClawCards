@@ -1,0 +1,619 @@
+// The card after the reply (src/after-reply.ts), through the real tools, with a
+// fake clock, timers and imsg. The gateway's hooks are called as OpenClaw
+// 2026.10.4 calls them: before_tool_call and reply_payload_sending carry the
+// run; message_sent carries only the session (seen live, 2026-12-21).
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, test } from "node:test";
+import { AFTER_REPLY_MS, ARM_WINDOW_MS, claimKey, createOutbox, QUEUE_TTL_MS, resetAfterReply, type Timers } from "../src/after-reply.ts";
+import { parseConfig, type Config } from "../src/config.ts";
+import type { AgentTool, ToolContext } from "../src/host.ts";
+import { ImsgError } from "../src/imsg.ts";
+import { memoryStore, type SentCard } from "../src/store.ts";
+import { createToolFactory } from "../src/tools.ts";
+import { approval } from "./template-fixture.ts";
+
+const root = new URL("../", import.meta.url);
+const exampleCard = () => JSON.parse(readFileSync(new URL("examples/cards/dinner-pick.json", root), "utf8"));
+const SESSION = "agent:main:imessage:dm";
+const here: ToolContext = { agentId: "main", sessionKey: SESSION, requesterSenderId: "+15550000001", deliveryContext: { channel: "imessage", to: "+1 (555) 000-0001" } };
+const withRule = () => ({ ...approval(), text: { required: true, includes: "[{{code}}]" } });
+const vars = { code: "K7QM", summary: "Synthetic Air: 1 change", changes: [{ what: "SY 101", change: "9:40 → 10:15" }] };
+
+function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
+  let clock = 1_000_000;
+  const pending: { at: number; fn: () => void; live: boolean }[] = [];
+  const timers: Timers = {
+    set(fn, ms) {
+      const t = { at: clock + ms, fn, live: true };
+      pending.push(t);
+      return () => void (t.live = false);
+    },
+  };
+  /** Moves the clock, firing timers due by then, in order. */
+  const advance = async (ms: number) => {
+    const until = clock + ms;
+    for (;;) {
+      const due = pending.filter((t) => t.live && t.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      clock = due.at;
+      due.live = false;
+      due.fn();
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    }
+    clock = until;
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const store = memoryStore<SentCard>();
+  const claims = memoryStore<{ outcome: "sent" | "expired" }>();
+  const sent: { kind: "card" | "update"; summary: string }[] = [];
+  let n = 0;
+  const imsg = {
+    async sendText() { return { guid: "T" }; },
+    async sendBalloon(r: { summary: string; replaceGuid?: string }) {
+      if (opts.failBalloon) throw new ImsgError("imsg failed", { uncertain: opts.failBalloon === "uncertain" });
+      sent.push({ kind: r.replaceGuid ? "update" : "card", summary: r.summary });
+      n += 1;
+      return { guid: `G${n}`, session: "S" };
+    },
+  };
+  const logs: string[] = [];
+  const logger = { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m), error: (m: string) => logs.push(m) };
+  const config = (parseConfig({ teamId: "ABCDE12345" }) as { ok: true; config: Config }).config;
+  const outbox = createOutbox({ config: () => config, store: () => store, claims: () => claims, imsg: () => imsg as never, logger, now: () => clock, timers });
+  const factory = createToolFactory({
+    config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map([["approval", withRule()]]),
+    reserved: () => new Set(["approval"]), imsg: () => imsg as never, chatGuid: async () => null, logger, answers: () => true,
+    now: () => clock, outbox,
+  });
+  const tools = (ctx = here) => Object.fromEntries((factory(ctx) as AgentTool[]).map((t) => [t.name, t])) as Record<string, AgentTool>;
+  let calls = 0;
+  /** A tool call in a run, as OpenClaw makes it: before_tool_call first. */
+  const call = async (run: string, name: string, params: unknown, ctx = here) => {
+    const id = `call-${++calls}`;
+    outbox.beforeToolCall({ toolName: name, runId: run, toolCallId: id }, { sessionKey: ctx.sessionKey });
+    return (await tools(ctx)[name]!.execute(id, params)).details as Record<string, unknown>;
+  };
+  /** Both halves of a call, so two can run in parallel. */
+  const start = (run: string, name: string, params: unknown, ctx = here) => {
+    const id = `call-${++calls}`;
+    outbox.beforeToolCall({ toolName: name, runId: run, toolCallId: id }, { sessionKey: ctx.sessionKey });
+    return tools(ctx)[name]!.execute(id, params).then((r) => r.details as Record<string, unknown>);
+  };
+  const reply = (run: string, text: string) => outbox.replyPayload({ kind: "final", payload: { text }, sessionKey: SESSION, runId: run }, {});
+  const delivered = (content: string, success = true, session = SESSION) => outbox.messageSent({ success, content, sessionKey: session }, {});
+  return { advance, store, claims, sent, logs, outbox, call, start, reply, delivered, now: () => clock };
+}
+
+beforeEach(() => resetAfterReply());
+
+describe("the card after the reply", () => {
+  test("a proposal card waits for the reply naming its code, then goes once after a quiet window", async () => {
+    const w = world();
+    const d = await w.call("R1", "clawcards_send", { template: "approval", vars });
+    assert.deepEqual(d, { ok: true, queued: true, cardId: "approval-K7QM" });
+    assert.equal((await w.store.lookup("approval-K7QM"))!.status, "queued");
+    assert.deepEqual(w.sent, [], "nothing goes with the tool call");
+    w.reply("R1", "Proposal [K7QM]: SY 101 moves to 10:15. Reply OK K7QM, or tap Approve.");
+    w.delivered("Proposal [K7QM]: SY 101 moves to 10:15. Reply OK K7QM, or tap Approve.");
+    await w.advance(AFTER_REPLY_MS - 1);
+    assert.deepEqual(w.sent, [], "waits out the quiet window");
+    await w.advance(1);
+    assert.deepEqual(w.sent, [{ kind: "card", summary: "[K7QM] Synthetic Air: 1 change" }]);
+    const row = (await w.store.lookup("approval-K7QM"))!;
+    assert.equal(row.status, "sent");
+    assert.equal(row.versions.at(-1)!.led, true, "the version sent after its reply is marked");
+    w.delivered("[K7QM] again");
+    await w.advance(10 * AFTER_REPLY_MS);
+    assert.equal(w.sent.length, 1, "never twice");
+  });
+
+  test("more of the same reply restarts the quiet window", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "[K7QM] part one of the proposal");
+    w.reply("R1", "part two of the proposal");
+    w.delivered("[K7QM] part one of the proposal");
+    await w.advance(AFTER_REPLY_MS - 500);
+    w.delivered("part two of the proposal");
+    await w.advance(AFTER_REPLY_MS - 500);
+    assert.deepEqual(w.sent, []);
+    await w.advance(500);
+    assert.equal(w.sent.length, 1);
+  });
+
+  test("a reply that doesn't name the code never arms it: it expires, unsent, and frees its id", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Card's below.");
+    w.delivered("Card's below.");
+    await w.advance(QUEUE_TTL_MS + 1);
+    assert.deepEqual(w.sent, []);
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+    assert.ok(w.logs.some((l) => /card approval-K7QM dropped, unsent/.test(l)));
+  });
+
+  test("only the first message after arming counts: a failed or codeless one disarms it for good", async () => {
+    for (const first of [{ content: "[K7QM]", success: false }, { content: "a heartbeat line", success: true }]) {
+      resetAfterReply();
+      const w = world();
+      await w.call("R1", "clawcards_send", { template: "approval", vars });
+      w.reply("R1", "[K7QM] in full");
+      w.delivered(first.content, first.success);
+      await w.advance(AFTER_REPLY_MS);
+      w.delivered("Next turn's reply naming [K7QM]");
+      await w.advance(QUEUE_TTL_MS + ARM_WINDOW_MS);
+      assert.deepEqual(w.sent, [], JSON.stringify(first));
+      assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+    }
+  });
+
+  test("a reply delivered after the window, another session's message, or another run's reply never sends it", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R2", "[K7QM] from another run");
+    w.delivered("[K7QM]", true, "agent:main:other");
+    await w.advance(5000);
+    assert.deepEqual(w.sent, [], "not armed by another run; other sessions ignored");
+    w.reply("R1", "[K7QM] in full");
+    await w.advance(ARM_WINDOW_MS + 1);
+    w.delivered("[K7QM] late");
+    await w.advance(QUEUE_TTL_MS);
+    assert.deepEqual(w.sent, []);
+  });
+
+  test("text for this conversation, and a second card in one turn, are refused with nothing queued", async () => {
+    const w = world();
+    const withText = await w.call("R1", "clawcards_send", { template: "approval", vars, text: "[K7QM] details" });
+    assert.match(String(withText.error), /Leave out `text`.*write it as your reply/);
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+    assert.equal((await w.call("R1", "clawcards_send", { card: exampleCard() })).ok, true);
+    const second = await w.call("R1", "clawcards_send", { template: "approval", vars });
+    assert.match(String(second.error), /already queued a card in this turn/);
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+  });
+
+  test("a card with no code rule goes after the first delivered message of its reply", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    w.reply("R1", "Here are the options.");
+    w.delivered("Here are the options.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((s) => s.kind), ["card"]);
+  });
+
+  test("a failed send frees the id; an uncertain one keeps it as unknown", async () => {
+    for (const mode of ["definite", "uncertain"] as const) {
+      resetAfterReply();
+      const w = world({ failBalloon: mode });
+      await w.call("R1", "clawcards_send", { template: "approval", vars });
+      w.reply("R1", "[K7QM]");
+      w.delivered("[K7QM]");
+      await w.advance(AFTER_REPLY_MS);
+      const row = await w.store.lookup("approval-K7QM");
+      assert.equal(row?.status, mode === "definite" ? undefined : "unknown", mode);
+    }
+  });
+
+  test("the sweep retires a card left queued by a restart, and a claimed item ends only one way", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    resetAfterReply(); // the gateway restarted: memory is gone, the row isn't
+    await w.advance(QUEUE_TTL_MS + ARM_WINDOW_MS + AFTER_REPLY_MS + 1);
+    await w.outbox.sweep();
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+    assert.ok(w.logs.some((l) => /left queued by a restart/.test(l)));
+    // A flush that had claimed it first wins over the sweep.
+    const v = world();
+    await v.call("R9", "clawcards_send", { card: exampleCard() });
+    const row = (await v.store.lookup("dinner-pick"))!;
+    await v.claims.register(claimKey("dinner-pick", "R9", row.queue!.key), { outcome: "sent" });
+    resetAfterReply();
+    await v.advance(QUEUE_TTL_MS + ARM_WINDOW_MS + AFTER_REPLY_MS + 1);
+    await v.outbox.sweep();
+    assert.equal((await v.store.lookup("dinner-pick"))?.status, "queued", "the sweep leaves an item it can't claim");
+    // …until long past any send: a flush that claimed it and stopped would leave it forever.
+    await v.advance(2 * (QUEUE_TTL_MS + ARM_WINDOW_MS + AFTER_REPLY_MS));
+    await v.outbox.sweep();
+    assert.equal(await v.store.lookup("dinner-pick"), undefined);
+  });
+});
+
+describe("the card after the reply: review cases", () => {
+  test("a reply split into two messages still counts, if the code is in the second", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Long proposal, part one.");
+    w.reply("R1", "Reply OK or tap Approve [K7QM]");
+    w.delivered("Long proposal, part one.");
+    await w.advance(800);
+    w.delivered("Reply OK or tap Approve [K7QM]");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+  });
+
+  test("a reply that doesn't name the code frees the id as soon as it's delivered", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Card's below.");
+    w.delivered("Card's below.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+    assert.equal((await w.call("R2", "clawcards_send", { template: "approval", vars })).ok, true, "the id can be used again");
+  });
+
+  test("two cards called in parallel in one turn: only one is queued", async () => {
+    const w = world();
+    const [a, b] = await Promise.all([
+      w.start("R1", "clawcards_send", { template: "approval", vars }),
+      w.start("R1", "clawcards_send", { card: exampleCard() }),
+    ]);
+    assert.deepEqual([a.ok, b.ok].sort(), [false, true]);
+    assert.match(String((a.ok ? b : a).error), /already queued a card/);
+  });
+
+  test("the wait restarts with each item queued: a long turn doesn't lose its card", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    await w.advance(QUEUE_TTL_MS - 1000);
+    // Another item for the same run, later in the turn (an update to some other card).
+    const { parseChatTarget } = await import("../src/targets.ts");
+    assert.equal(w.outbox.queue("R1", SESSION, {
+      kind: "update", cardId: "other", target: parseChatTarget("+15550000001")!, url: "u", summary: "s",
+      version: { n: 0, print: "p", offers: [], inputs: [] }, closing: true, base: 1,
+    }), true);
+    await w.advance(2000);
+    assert.equal((await w.store.lookup("dinner-pick"))?.status, "queued", "still waiting");
+    w.reply("R1", "Here are the options.");
+    w.delivered("Here are the options.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"], "the card went; the update to a card with no record didn't");
+  });
+
+  test("a call id another session used doesn't move this call to its run", async () => {
+    const w = world();
+    w.outbox.beforeToolCall({ toolName: "clawcards_send", runId: "OTHER", toolCallId: "call-1" }, { sessionKey: "agent:main:other" });
+    const d = await w.call("R1", "clawcards_send", { card: exampleCard() });
+    assert.equal(d.queued, true);
+    w.reply("OTHER", "x");
+    w.delivered("x", true, "agent:main:other");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent, [], "not sent after the other session's reply");
+    w.reply("R1", "Here are the options.");
+    w.delivered("Here are the options.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+  });
+
+  test("another run's message in the session isn't this reply: it neither starts nor fills the burst", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Proposal [K7QM]: SY 101 moves to 10:15.");
+    w.delivered("Done: the dinner booking is confirmed for Friday.");
+    await w.advance(AFTER_REPLY_MS + 10);
+    assert.equal((await w.store.lookup("approval-K7QM"))?.status, "queued", "still waiting for its own reply");
+    w.delivered("Proposal [K7QM]: SY 101 moves to 10:15.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+  });
+
+  test("a message rewritten on the way out (a placeholder swapped for a name) still counts as the reply", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Proposal [K7QM]: move phone_ab12 to the 10:15 flight and tell the airline.");
+    w.delivered("Proposal [K7QM]: move Sam to the 10:15 flight and tell the airline.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+  });
+
+  test("a failure after part of the reply arrived settles on what arrived; an unknown outcome is ignored", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Proposal [K7QM] in full.");
+    w.reply("R1", "A footnote.");
+    w.outbox.messageSent({ content: "Proposal [K7QM] in full.", sessionKey: SESSION }, {});
+    await w.advance(AFTER_REPLY_MS + 10);
+    assert.deepEqual(w.sent, [], "no success field: not counted");
+    w.delivered("Proposal [K7QM] in full.");
+    w.delivered("A footnote.", false);
+    await w.advance(10);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+  });
+
+  test("a later update to the same card in one turn replaces the earlier one", async () => {
+    const w = world();
+    await w.call("R0", "clawcards_send", { card: exampleCard() });
+    w.reply("R0", "Options:");
+    w.delivered("Options:");
+    await w.advance(AFTER_REPLY_MS);
+    w.sent.length = 0;
+    const open = exampleCard();
+    await w.call("R1", "clawcards_update", { card: { ...open, summary: open.summary } });
+    const closed = { ...open, actions: [], body: open.body.map(({ action: _, ...n }: Record<string, unknown>) => n) };
+    assert.equal((await w.call("R1", "clawcards_update", { card: closed })).ok, true);
+    w.reply("R1", "Closed it.");
+    w.delivered("Closed it.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(w.sent.length, 1);
+    assert.equal((await w.store.lookup("dinner-pick"))!.versions.at(-1)!.offers.length, 0, "it ends closed");
+  });
+
+  test("a run whose batch has ended can't queue again", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    w.reply("R1", "Options:");
+    w.delivered("Options:");
+    await w.advance(AFTER_REPLY_MS);
+    const late = await w.call("R1", "clawcards_send", { template: "approval", vars });
+    assert.equal(late.ok, false);
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+  });
+
+  test("one long payload split into chunks counts; block-streamed replies count", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    const long = "Proposal [K7QM]: " + Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ") + " Reply OK K7QM or tap Approve.";
+    w.outbox.replyPayload({ kind: "block", payload: { text: long }, sessionKey: SESSION, runId: "R1" }, {});
+    const parts = long.split(" ");
+    w.delivered(parts.slice(0, 30).join(" "));
+    w.delivered(parts.slice(30).join(" "));
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+  });
+
+  test("a tap on a card that's only queued is ignored", async () => {
+    const { judge } = await import("../src/answers.ts");
+    const w = world();
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    const row = (await w.store.lookup("dinner-pick"))!;
+    const v = judge({ self: false, card: exampleCard(), empty: false, chatGuid: "iMessage;-;+15550000001", chatRowid: 1, answersGuid: "", fromMe: false, sender: "+15550000001", sentAt: 0 } as never, row, []);
+    assert.equal(v.kind, "ignore");
+  });
+
+  test("claim keys stay short whatever the card id", () => {
+    assert.ok(Buffer.byteLength(claimKey("x".repeat(500), "r".repeat(300), "send:1")) < 64);
+  });
+});
+
+describe("the card after the reply: what was really delivered", () => {
+  const propose = async (w: ReturnType<typeof world>) => assert.equal((await w.call("R1", "clawcards_send", { template: "approval", vars })).ok, true);
+  const kinds = (w: ReturnType<typeof world>) => w.sent.map((x) => x.kind);
+
+  test("a very long reply in two messages, the last a few words with the code", async () => {
+    const w = world();
+    await propose(w);
+    const body = Array.from({ length: 900 }, (_, i) => `word${i}`).join(" ");
+    w.reply("R1", `${body} Approve [K7QM]`);
+    w.delivered(body);
+    w.delivered("Approve [K7QM]");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(w), ["card"]);
+  });
+
+  test("a formatted proposal still counts once the channel has stripped its markdown", async () => {
+    const w = world();
+    await propose(w);
+    w.reply("R1", "**[K7QM]** Proposal\n\n- **Color:** teal → *orange*\n- **Start:** `Jun 5` → `Jun 6`\n- **Zone:** `Pacific` → `Reykjavik`\n\n> Reply **OK K7QM**");
+    w.delivered("[K7QM] Proposal\n\n• Color: teal → orange\n• Start: Jun 5 → Jun 6\n• Zone: Pacific → Reykjavik\n\nReply OK K7QM");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(w), ["card"]);
+  });
+
+  test("a message that isn't the reply is logged while a card waits, without its text", async () => {
+    const w = world();
+    await propose(w);
+    w.reply("R1", "Proposal [K7QM] in full.");
+    w.delivered("Something else entirely, for another reason.");
+    const line = w.logs.find((l) => /isn't the reply/.test(l));
+    assert.match(String(line), /approval-K7QM/);
+    assert.doesNotMatch(String(line), /Something|entirely/);
+  });
+
+  test("a reply in 30 parts, the code only in the last", async () => {
+    const w = world();
+    await propose(w);
+    for (let i = 0; i < 30; i++) {
+      const part = i === 29 ? "So: approve [K7QM] or say no." : `Part ${i} of the plan, in some detail.`;
+      w.outbox.replyPayload({ kind: "block", payload: { text: part }, sessionKey: SESSION, runId: "R1" }, {});
+      w.delivered(part);
+    }
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(w), ["card"]);
+  });
+
+  test("text streamed before another tool call isn't the reply yet", async () => {
+    const w = world();
+    await propose(w);
+    w.outbox.replyPayload({ kind: "block", payload: { text: "Let me double-check the times first." }, sessionKey: SESSION, runId: "R1" }, {});
+    w.delivered("Let me double-check the times first.");
+    w.outbox.beforeToolCall({ toolName: "calendar_read", runId: "R1", toolCallId: "other" }, { sessionKey: SESSION });
+    await w.advance(10 * AFTER_REPLY_MS);
+    assert.equal((await w.store.lookup("approval-K7QM"))!.status, "queued");
+    w.reply("R1", "Proposal [K7QM] in full.");
+    w.delivered("Proposal [K7QM] in full.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(w), ["card"]);
+  });
+
+  test("a reply with a direction override doesn't bring an approval card, as a lead text wouldn't", async () => {
+    const w = world();
+    await propose(w);
+    w.reply("R1", "Proposal [K7QM]: pay \u202E001$ to the airline.");
+    w.delivered("Proposal [K7QM]: pay \u202E001$ to the airline.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(w), []);
+    assert.equal(await w.store.lookup("approval-K7QM"), undefined);
+  });
+
+  test("a card that needed no code isn't marked as following a reply that named one", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    w.reply("R1", "Card's below.");
+    w.delivered("Card's below.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal((await w.store.lookup("dinner-pick"))!.versions.at(-1)!.led, undefined);
+  });
+
+  test("a queued update doesn't reopen a card closed while it waited; the new card goes below other updates", async () => {
+    const w = world();
+    await propose(w);
+    w.reply("R1", "Proposal [K7QM].");
+    w.delivered("Proposal [K7QM].");
+    await w.advance(AFTER_REPLY_MS);
+    w.sent.length = 0;
+    await w.call("R2", "clawcards_update", { template: "approval", vars });
+    w.reply("R2", "Still open: [K7QM].");
+    w.delivered("Still open: [K7QM].");
+    const { requesterSenderId: _, ...woken } = here;
+    assert.equal((await w.call("WAKE", "clawcards_update", { card: fillClosed(vars) }, woken)).ok, true);
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(w.sent.length, 1, "only the close");
+    assert.equal((await w.store.lookup("approval-K7QM"))!.versions.at(-1)!.offers.length, 0);
+
+    const v = world();
+    await v.call("A1", "clawcards_send", { card: exampleCard() });
+    v.reply("A1", "Options:");
+    v.delivered("Options:");
+    await v.advance(AFTER_REPLY_MS);
+    v.sent.length = 0;
+    await v.call("A2", "clawcards_send", { template: "approval", vars });
+    await v.call("A2", "clawcards_update", { card: exampleCard() });
+    v.reply("A2", "Proposal [K7QM].");
+    v.delivered("Proposal [K7QM].");
+    await v.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(v), ["update", "card"]);
+  });
+
+  test("live status, a card with no buttons, still updates at once while the agent works", async () => {
+    const w = world();
+    const { actions: _a, ...rest } = exampleCard();
+    const status = (n: string) => ({ ...rest, actions: [], body: [{ type: "header", title: `Print: ${n}` }] });
+    await w.call("R1", "clawcards_send", { card: status("queued") });
+    w.reply("R1", "Printing.");
+    w.delivered("Printing.");
+    await w.advance(AFTER_REPLY_MS);
+    w.sent.length = 0;
+    for (const n of ["60%", "done"]) assert.equal((await w.call("R2", "clawcards_update", { card: status(n) })).queued, undefined);
+    assert.deepEqual(kinds(w), ["update", "update"]);
+  });
+});
+
+// A tap (or a heartbeat) wakes the agent with no message behind the turn.
+// OpenClaw delivers that turn's reply without the reply hooks
+// (heartbeat-runner: suppressOutboundHooks), so nothing would ever send what
+// waited for it; and a reply there is optional, so nothing goes twice.
+describe("a turn no message started", () => {
+  const { requesterSenderId: _, ...woken } = here;
+
+  test("closing a card after a tap goes at once, instead of waiting for hooks that never fire", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Proposal [K7QM] in full.");
+    w.delivered("Proposal [K7QM] in full.");
+    await w.advance(AFTER_REPLY_MS);
+    w.sent.length = 0;
+    const d = await w.call("WAKE", "clawcards_update", { card: fillClosed(vars) }, woken);
+    assert.equal(d.ok, true, String(d.error));
+    assert.equal(d.queued, undefined);
+    assert.deepEqual(w.sent.map((x) => x.kind), ["update"]);
+    assert.equal((await w.store.lookup("approval-K7QM"))!.versions.at(-1)!.offers.length, 0);
+  });
+
+  test("a proposal made there needs its text, goes at once, and its taps count as led", async () => {
+    const w = world();
+    const bare = await w.call("WAKE", "clawcards_send", { template: "approval", vars }, woken);
+    assert.match(String(bare.error), /On this turn the card can't wait for your reply, so pass what it asks as `text`, including "\[K7QM\]"/);
+    const d = await w.call("WAKE", "clawcards_send", { template: "approval", vars, text: "Proposal [K7QM] in full." }, woken);
+    assert.equal(d.ok, true, String(d.error));
+    assert.deepEqual(w.sent.map((x) => x.kind), ["card"]);
+    assert.equal((await w.store.lookup("approval-K7QM"))!.versions.at(-1)!.led, true);
+  });
+
+  test("a card with no code rule isn't marked, text or not", async () => {
+    const w = world();
+    await w.call("WAKE", "clawcards_send", { card: exampleCard(), text: "Pick one." }, woken);
+    assert.equal((await w.store.lookup("dinner-pick"))!.versions.at(-1)!.led, undefined);
+  });
+});
+
+describe("updates after the reply (D3e, D3f)", () => {
+  /** A proposal card that went out the new way, then a new turn. */
+  async function sentProposal() {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "[K7QM]");
+    w.delivered("[K7QM]");
+    await w.advance(AFTER_REPLY_MS);
+    w.sent.length = 0;
+    return w;
+  }
+
+  test("closing the old card and sending a new one: text, the closed card, then the new card last", async () => {
+    const w = await sentProposal();
+    const closed = await w.call("R2", "clawcards_update", { card: fillClosed(vars) });
+    assert.equal(closed.ok, true, String(closed.error));
+    assert.equal(closed.queued, true);
+    const next = { ...vars, code: "Q7DN", summary: "Synthetic Air: green" };
+    assert.equal((await w.call("R2", "clawcards_send", { template: "approval", vars: next })).ok, true);
+    assert.deepEqual(w.sent, [], "nothing goes before the reply");
+    w.reply("R2", "Proposal [Q7DN] replaces [K7QM].");
+    w.delivered("Proposal [Q7DN] replaces [K7QM].");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((s) => `${s.kind}:${s.summary.slice(0, 6)}`), ["update:[K7QM]", "card:[Q7DN]"]);
+  });
+
+  test("an unchanged update brings an open card back after the reply restating it, and its version stays led", async () => {
+    const w = await sentProposal();
+    const before = (await w.store.lookup("approval-K7QM"))!;
+    const d = await w.call("R2", "clawcards_update", { template: "approval", vars });
+    assert.equal(d.ok, true, String(d.error));
+    assert.match(String((d as { queued?: boolean }).queued), /true/);
+    w.reply("R2", "Still open: [K7QM] SY 101 to 10:15.");
+    w.delivered("Still open: [K7QM] SY 101 to 10:15.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((s) => s.kind), ["update"]);
+    const after = (await w.store.lookup("approval-K7QM"))!;
+    assert.equal(after.versions.length, before.versions.length, "the same version, not a new one");
+    assert.equal(after.versions.at(-1)!.led, true);
+    assert.equal(after.updates, before.updates + 1);
+  });
+
+  test("an update with buttons needs the reply to name the code; one that never goes leaves the card as he saw it", async () => {
+    const w = await sentProposal();
+    const before = (await w.store.lookup("approval-K7QM"))!;
+    await w.call("R2", "clawcards_update", { template: "approval", vars });
+    w.reply("R2", "Tap the card above.");
+    w.delivered("Tap the card above.");
+    await w.advance(QUEUE_TTL_MS + 1);
+    assert.deepEqual(w.sent, []);
+    assert.deepEqual(await w.store.lookup("approval-K7QM"), before, "no version or count recorded for an update that never went");
+  });
+
+  test("a closing update goes even when the reply doesn't name the new card's code; that card doesn't", async () => {
+    const w = await sentProposal();
+    await w.call("R2", "clawcards_update", { card: fillClosed(vars) });
+    await w.call("R2", "clawcards_send", { template: "approval", vars: { ...vars, code: "Q7DN", summary: "Synthetic Air: green" } });
+    w.reply("R2", "Here's the new plan.");
+    w.delivered("Here's the new plan.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent.map((x) => `${x.kind}:${x.summary.slice(0, 6)}`), ["update:[K7QM]"]);
+    assert.equal(await w.store.lookup("approval-Q7DN"), undefined);
+  });
+
+  test("an update to a card still queued in the same turn is refused", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    const d = await w.call("R1", "clawcards_update", { template: "approval", vars });
+    assert.match(String(d.error), /hasn't gone yet/);
+  });
+});
+
+/** The approval card as filled, with its buttons removed: a closing update. */
+function fillClosed(v: typeof vars) {
+  return {
+    v: 2, minRenderer: 2, id: `approval-${v.code}`, summary: `[${v.code}] ${v.summary}`,
+    body: [{ type: "header", title: `[${v.code}] ${v.summary}` }, { type: "text", text: "Replaced by a newer proposal." }],
+    actions: [],
+  };
+}

@@ -20,8 +20,8 @@ testing; this repo is where its public parts are moving:
 | An OpenClaw plugin: send and update cards, read taps, and a skill that teaches the agent to design cards ([`skills/clawcards`](skills/clawcards/SKILL.md)) | this repo | In progress ([plan](docs/plugin-plan.md)) |
 | The iPhone app that draws cards | App Store | In TestFlight |
 
-Sending a card needs `imsg send-balloon` (and, for a card's lead text,
-`imsg send-rich`) from [openclaw/imsg](https://github.com/openclaw/imsg)
+Sending a card needs `imsg send-balloon` (and, for a lead text to another
+chat, `imsg send-rich`) from [openclaw/imsg](https://github.com/openclaw/imsg)
 0.22.0 or later, with its private API bridge running (`imsg launch`).
 
 ## How it works

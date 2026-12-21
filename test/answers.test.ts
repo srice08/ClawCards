@@ -575,6 +575,29 @@ describe("watcher", () => {
     assert.ok(!("template" in facts) && !("pinned" in facts), JSON.stringify(facts));
   });
 
+  test("followedReply is per version: only the version sent after its reply says so", async () => {
+    const ledV = { ...cardVersion(card(), 0), led: true as const };
+    const laterV = cardVersion(card({ summary: "Dinner on Friday? (edited)" }), 1);
+    const s = setup([record({ versions: [ledV, laterV], nextVersion: 2 })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    s.chat.tap({ url: answered(card({ summary: "Dinner on Friday? (edited)" }), { actionId: "no" }) });
+    await s.tick();
+    const [first, second] = s.events.map(factsOf);
+    assert.equal(first.followedReply, true);
+    assert.ok(!("followedReply" in second), JSON.stringify(second));
+  });
+
+  test("a guessed version never says followedReply", async () => {
+    const ledV = { ...cardVersion(card({ actions: [{ id: "yes", label: "Pay now", kind: "confirm" }] }), 25), led: true as const };
+    const s = setup([record({ versions: [ledV], nextVersion: 26 })]);
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.match(s.events[0]!.text, /not certain which version/);
+    assert.ok(!("followedReply" in factsOf(s.events[0]!)));
+  });
+
   test("tells the agent again when its turn fails, but not when it's cancelled", async () => {
     for (const outcome of ["failed", "cancelled"] as const) {
       const s = setup();

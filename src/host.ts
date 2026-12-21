@@ -26,6 +26,8 @@ export type ToolContext = {
   sessionKey?: string;
   sessionId?: string;
   messageChannel?: string;
+  /** Who sent the message this turn answers; absent when none did (a wake, a heartbeat). */
+  requesterSenderId?: string;
   deliveryContext?: DeliveryContext;
   senderIsOwner?: boolean;
 };
@@ -97,6 +99,12 @@ export type PluginService = {
 /** src/plugins/types.ts (OpenClawPluginApi, the members we use) */
 export type PluginApi = {
   id: string;
+  /**
+   * src/plugins/types.ts: "full" in the gateway. Other modes (cli-metadata,
+   * discovery, setup…) only list what the plugin offers, and reading
+   * `runtime` there throws. Absent on older gateways: full.
+   */
+  registrationMode?: string;
   pluginConfig?: Record<string, unknown>;
   logger: PluginLogger;
   registerTool: (tool: AgentTool | ToolFactory, opts?: { name?: string; names?: string[] }) => void;
@@ -106,7 +114,7 @@ export type PluginApi = {
     /** handled ends the message before the model sees it. */
     (hook: "before_dispatch", handler: (event: { messageId?: string; content: string; channel?: string }) => Promise<{ handled: true } | undefined>): void;
     /** Awaited before the tool runs; undefined lets it run unchanged. */
-    (hook: "before_tool_call", handler: (event: { toolName?: string; runId?: string; toolCallId?: string }, ctx: { runId?: string; toolCallId?: string }) => undefined): void;
+    (hook: "before_tool_call", handler: (event: { toolName?: string; runId?: string; toolCallId?: string }, ctx: { runId?: string; toolCallId?: string; sessionKey?: string }) => undefined): void;
     /** undefined leaves the payload unchanged. */
     (hook: "reply_payload_sending", handler: (event: { payload?: { text?: string }; kind?: string; sessionKey?: string; runId?: string }, ctx: { sessionKey?: string; runId?: string }) => undefined): void;
     /** Observation only. */

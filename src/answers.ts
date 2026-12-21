@@ -106,6 +106,8 @@ export type Answer = {
   /** The template the tapped version was filled from, and whether it was pinned. */
   template?: string;
   pinned?: true;
+  /** The tapped version went right after a delivered message that named what it required. */
+  followedReply?: true;
 };
 
 export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
@@ -116,6 +118,7 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   // Sends are recorded before imsg runs, so this is never just early.
   if (!record) return ignore("no card with that id was sent");
   if (!row.chatGuid) return hold("not in a chat yet");
+  if (record.status === "queued") return ignore("that card hasn't been sent: it's waiting for a reply");
   if (record.status === "sending") return hold("the card's send isn't confirmed");
 
   // Whose answer, to which card: from the row and our record only.
@@ -175,6 +178,7 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
       // From our record of that version; a guessed version vouches for nothing.
       ...(version.template && !uncertain ? { template: version.template } : {}),
       ...(version.pinned && !uncertain ? { pinned: true as const } : {}),
+      ...(version.led && !uncertain ? { followedReply: true as const } : {}),
     },
   };
 }
@@ -209,6 +213,7 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
     action: answer.action,
     ...(answer.template ? { template: answer.template } : {}),
     ...(answer.pinned ? { pinned: true } : {}),
+    ...(answer.followedReply ? { followedReply: true } : {}),
     ...(Object.keys(answer.values).length ? { values: answer.values } : {}),
     from: answer.sender,
     ...(answer.group ? { in: "group chat" } : {}),
