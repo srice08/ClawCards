@@ -391,6 +391,25 @@ describe("the card after the reply: what was really delivered", () => {
     assert.deepEqual(kinds(w), ["card"]);
   });
 
+  test("a formatted proposal still counts once the channel has stripped its markdown", async () => {
+    const w = world();
+    await propose(w);
+    w.reply("R1", "**[K7QM]** Proposal\n\n- **Color:** teal → *orange*\n- **Start:** `Jun 5` → `Jun 6`\n- **Zone:** `Pacific` → `Reykjavik`\n\n> Reply **OK K7QM**");
+    w.delivered("[K7QM] Proposal\n\n• Color: teal → orange\n• Start: Jun 5 → Jun 6\n• Zone: Pacific → Reykjavik\n\nReply OK K7QM");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(kinds(w), ["card"]);
+  });
+
+  test("a message that isn't the reply is logged while a card waits, without its text", async () => {
+    const w = world();
+    await propose(w);
+    w.reply("R1", "Proposal [K7QM] in full.");
+    w.delivered("Something else entirely, for another reason.");
+    const line = w.logs.find((l) => /isn't the reply/.test(l));
+    assert.match(String(line), /approval-K7QM/);
+    assert.doesNotMatch(String(line), /Something|entirely/);
+  });
+
   test("a reply in 30 parts, the code only in the last", async () => {
     const w = world();
     await propose(w);

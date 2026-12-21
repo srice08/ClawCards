@@ -92,7 +92,8 @@ export function resetAfterReply() {
 }
 
 const MAX_WORDS = 2000; // the comparison below is quadratic
-const words = (s: string) => s.split(/\s+/).filter(Boolean);
+/** Letters and digits only: the channel strips markdown and redraws bullets before it reports a message. */
+const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /**
  * Whether a delivered message is this payload, or a piece of it if the channel
  * split a long one. Another plugin may rewrite a few words on the way out (one
@@ -367,7 +368,10 @@ export function createOutbox(deps: OutboxDeps) {
       for (const b of [...batches.values()]) {
         if (b.armedSession !== session || (b.state !== "armed" && b.state !== "collecting")) continue;
         // Another run's message in the session (a heartbeat, a tap's turn) isn't this reply.
-        if (!b.replies.some((r) => samePayload(r, content, b.state === "collecting"))) continue;
+        if (!b.replies.some((r) => samePayload(r, content, b.state === "collecting"))) {
+          log.info(`clawcards: a message sent while ${b.items.map((i) => i.cardId).join(", ")} waits isn't the reply (${words(content).length} words)`);
+          continue;
+        }
         if (event.success === false) {
           // Before any of the reply arrived, nothing goes; after some did, what arrived decides.
           if (b.state === "armed") void expire(b, "its reply failed");
