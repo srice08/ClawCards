@@ -295,6 +295,19 @@ can't (a Mac without the app, a notification).
   and controls (but tab and line breaks) are refused in a text. send-rich has
   no file option, so the text is in imsg's argv, unlike the card URL.
 
+**4c. The card after the reply (in design)** — on a turn that needs a reply,
+OpenClaw doesn't accept `NO_REPLY` after a plugin's send: only a messaging
+tool's send or the final reply counts as the answer, so it asks the model again
+and the text goes twice. The plan is for the agent's normal reply to be the
+text, with the card sent from a `message_sent` hook once that reply has gone,
+tied to the turn by its run id. First, a log-only probe (`src/probe.ts`): for
+five minutes after each card sent to the current conversation, it logs, as
+true/false only, whether `before_tool_call` carried a run id that `execute` can
+find by its call id, and whether each `reply_payload_sending` and `message_sent`
+in that session is the card's run and names the card's `text.includes`. Its
+handlers return nothing, so delivery is unchanged; it never logs ids, chats or
+text.
+
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
 - Tag; README install section:

@@ -79,6 +79,8 @@ function load(config: Record<string, unknown> | undefined, system: object = { en
   let names: string[] | undefined;
   const warnings: string[] = [];
   const errors: string[] = [];
+  const infos: string[] = [];
+  const hooks: Record<string, (...args: never[]) => unknown> = {};
   const services: string[] = [];
   const base = memoryStore();
   const faults = { register: false };
@@ -93,13 +95,15 @@ function load(config: Record<string, unknown> | undefined, system: object = { en
   const api: PluginApi = {
     id: "clawcards",
     pluginConfig: config,
-    logger: { info() {}, warn: (m) => warnings.push(m), error: (m) => errors.push(m) },
+    logger: { info: (m) => infos.push(m), warn: (m) => warnings.push(m), error: (m) => errors.push(m) },
     registerTool(tool, opts) {
       factory = tool as ToolFactory;
       names = opts?.names;
     },
     registerService: (s) => services.push(s.id),
-    on() {},
+    on: ((hook: string, handler: (...args: never[]) => unknown) => {
+      hooks[hook] = handler;
+    }) as PluginApi["on"],
     runtime: {
       state: {
         openKeyedStoreV2: ((o: { namespace: string }) =>
@@ -114,7 +118,7 @@ function load(config: Record<string, unknown> | undefined, system: object = { en
     const list = factory!(ctx) as AgentTool[];
     return Object.fromEntries(list.map((t) => [t.name, t])) as Record<(typeof TOOL_NAMES)[number], AgentTool>;
   };
-  return { tools, names, services, warnings, errors, store, faults, others };
+  return { tools, names, services, warnings, errors, infos, hooks, store, faults, others };
 }
 
 const inIMessage = (to = "+1 (555) 000-0001", agentId = "main"): ToolContext => ({
@@ -272,6 +276,55 @@ describe("clawcards_validate", () => {
     const d = await call(load(undefined).tools({}).clawcards_validate, { card });
     assert.equal(d.ok, false);
     assert.match(String(d.error), /card URL is \d+ bytes.*Move detail into "expanded"/);
+  });
+});
+
+describe("probe (log-only)", () => {
+  const probeLines = (infos: string[]) => infos.filter((m) => m.startsWith("clawcards probe: "));
+
+  test("logs, as true/false only, whether the hooks carry the card's run, and changes nothing", async () => {
+    resetCalls();
+    const { tools, hooks, infos } = load(configured);
+    const hook = (name: string, ...args: unknown[]) => (hooks[name] as (...a: unknown[]) => unknown)(...args);
+    assert.equal(hook("before_tool_call", { toolName: "clawcards_send", runId: "RUN-1", toolCallId: "call-1" }, {}), undefined);
+    const card = exampleCard();
+    const d = await call(tools(inIMessage()).clawcards_send, { card });
+    assert.equal(d.ok, true);
+    const session = "agent:main:imessage:dm";
+    assert.equal(hook("reply_payload_sending", { kind: "final", payload: { text: "the proposal" }, sessionKey: session, runId: "RUN-1" }, {}), undefined);
+    hook("message_sent", { success: true, content: "the proposal", sessionKey: session, runId: "RUN-2" }, {});
+    hook("message_sent", { success: true, content: "other", sessionKey: "agent:main:other", runId: "RUN-1" }, {});
+    const lines = probeLines(infos);
+    assert.deepEqual(lines, [
+      "clawcards probe: card sent: execute matched before_tool_call=true runId=true session=true",
+      "clawcards probe: reply_payload_sending kind=final runId=true sameRun=true ctxRunAgrees=unknown hasCode=n/a",
+      "clawcards probe: message_sent success=true runId=true sameRun=false eventSession=true hasCode=n/a",
+    ]);
+    for (const l of lines) assert.doesNotMatch(l, /RUN-|call-1|agent:|proposal|\+1/, "no ids or text in the log");
+  });
+
+  test("a probe that throws breaks nothing: the send succeeds and the hooks return", async () => {
+    resetCalls();
+    const { tools, hooks, warnings } = load(configured);
+    const hook = (name: string, ...args: unknown[]) => (hooks[name] as (...a: unknown[]) => unknown)(...args);
+    // Events the probe doesn't expect: a getter that throws.
+    const bad = { get toolName(): string { throw new Error("odd event"); } };
+    assert.equal(hook("before_tool_call", bad, {}), undefined);
+    assert.equal(hook("reply_payload_sending", null, {}), undefined);
+    hook("message_sent", undefined, undefined);
+    const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
+    assert.equal(d.ok, true);
+    assert.equal(warnings.filter((w) => w.startsWith("clawcards: probe failed")).length, 1, "warns once");
+  });
+
+  test("other tools, failed sends and unwatched sessions log nothing", async () => {
+    resetCalls();
+    const { tools, hooks, infos } = load(configured);
+    const hook = (name: string, ...args: unknown[]) => (hooks[name] as (...a: unknown[]) => unknown)(...args);
+    hook("before_tool_call", { toolName: "tool_call", runId: "RUN-1", toolCallId: "call-1" }, {});
+    hook("message_sent", { success: true, content: "x", sessionKey: "agent:main:imessage:dm", runId: "RUN-1" }, {});
+    assert.equal((await withEnv("FAKE_IMSG_FAIL", "1", () => call(tools(inIMessage()).clawcards_send, { card: exampleCard() }))).ok, false);
+    assert.deepEqual(probeLines(infos), []);
   });
 });
 
@@ -737,6 +790,24 @@ describe("lead text", () => {
     assert.deepEqual(text!.argv, ["send-rich", "--json", "--no-dd-scan", "--chat=+15550000001", "--text=-- The details, in full."]);
     assert.equal(balloon!.argv[0], "send-balloon");
     assert.equal(flag(balloon!.argv, "--chat"), "+15550000001");
+  });
+
+  test("the probe checks each sent message for the template's code", async () => {
+    resetCalls();
+    const { tools, hooks, infos } = load({ ...configured, pinnedTemplates: [pinFile(withRule())] });
+    const hook = (name: string, ...args: unknown[]) => (hooks[name] as (...a: unknown[]) => unknown)(...args);
+    const probeLines = (all: string[]) => all.filter((m) => m.startsWith("clawcards probe: "));
+    hook("before_tool_call", { toolName: "clawcards_send", runId: "RUN-1", toolCallId: "call-1" }, {});
+    const d = await call(tools(inIMessage()).clawcards_send, {
+      template: "approval", vars, text: proposal,
+    });
+    assert.equal(d.ok, true, JSON.stringify(d));
+    hook("message_sent", { success: true, content: "Reply naming [K7QM]", sessionKey: "agent:main:imessage:dm", runId: "RUN-1" }, {});
+    hook("message_sent", { success: false, content: "no code", runId: "RUN-1" }, { sessionKey: "agent:main:imessage:dm" });
+    assert.deepEqual(probeLines(infos).slice(1), [
+      "clawcards probe: message_sent success=true runId=true sameRun=true eventSession=true hasCode=true",
+      "clawcards probe: message_sent success=false runId=true sameRun=true eventSession=false hasCode=false",
+    ]);
   });
 
   test("finds a chat_id target's guid in chat.db; nothing goes when there's no such chat", async () => {
