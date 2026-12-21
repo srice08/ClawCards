@@ -333,7 +333,10 @@ were. No format or app change. The record keeps the card last sent with buttons
 closed version offers nothing, so its own row, read back in a chat with oneself,
 is never an answer. A row they tapped stays ticked (the watcher notes the
 action). The app doesn't redraw entered values, so a card with inputs is refused
-and closed with a whole card instead, as is one sent before this.
+and closed with a whole card instead, as is one sent before this. `void: true`
+marks a card on record without sending anything, for one a newer card replaced:
+its taps still arrive, but without `pinned` and `followedReply` and saying what
+they asked was replaced, so an approval can't rest on the agent remembering.
 
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.

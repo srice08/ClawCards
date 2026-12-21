@@ -233,7 +233,7 @@ export function createOutbox(deps: OutboxDeps) {
     if (prior?.status !== "sent" || !prior.session || !prior.guid) {
       return log.warn(`clawcards: update to card ${item.cardId} not sent: the card can't be updated now`);
     }
-    if ((prior.nextVersion ?? 1) !== item.base) {
+    if ((prior.nextVersion ?? 1) !== item.base || (prior.voided && !item.closing)) {
       return log.info(`clawcards: update to card ${item.cardId} dropped, unsent (the card changed while it waited)`);
     }
     const versions = prior.versions ?? [];

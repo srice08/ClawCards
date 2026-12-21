@@ -9,7 +9,7 @@ import { beforeEach, describe, test } from "node:test";
 import { AFTER_REPLY_MS, ARM_WINDOW_MS, claimKey, createOutbox, QUEUE_TTL_MS, resetAfterReply, type Timers } from "../src/after-reply.ts";
 import { parseConfig, type Config } from "../src/config.ts";
 import type { AgentTool, ToolContext } from "../src/host.ts";
-import { fingerprint, judge } from "../src/answers.ts";
+import { answerText, fingerprint, judge } from "../src/answers.ts";
 import { decodeCardUrl } from "../src/card.ts";
 import { ImsgError } from "../src/imsg.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
@@ -734,6 +734,52 @@ describe("closing a card with its outcome", () => {
     const form = { ...rows(), body: [...rows().body, { type: "chips", name: "time", options: ["9", "10"] }] };
     assert.equal((await w.call("R2", "clawcards_update", { card: form })).queued, true);
     assert.match(String((await w.call("R2", "clawcards_update", { id: "slot", outcome: { label: "Booked" } })).error), /filled in/);
+  });
+
+  test("voiding a replaced card sends nothing, and its taps lose what an approval needs", async () => {
+    const w = await open();
+    const d = await w.call("R2", "clawcards_update", { id, void: true });
+    assert.equal(d.ok, true, String(d.error));
+    assert.equal(d.queued, undefined, "recorded at once, whatever happens to the reply");
+    assert.deepEqual(w.sent, []);
+    const row = (await w.store.lookup(id))!;
+    assert.equal(row.voided, true);
+    const tap = { ...w.cards[0]!, result: { actionId: "approve-K7QM", renderer: 2, at: 1 } };
+    const at = { card: tap, empty: false, self: false, chatGuid: "iMessage;-;+15550000001", chatRowid: 1, answersGuid: row.guid, fromMe: false, sender: "+15550000001", sentAt: 0 };
+    const v = judge(at as never, row, []);
+    assert.equal(v.kind, "accept");
+    if (v.kind !== "accept") return;
+    assert.ok(!("pinned" in v.answer) && !("followedReply" in v.answer), JSON.stringify(v.answer));
+    const said = answerText(row, v.answer, 0);
+    assert.match(said, /replaced or withdrawn before they tapped, so it approves nothing/);
+    assert.doesNotMatch(said, /"pinned"|"followedReply"/);
+    // It can still be closed, but not asked again.
+    assert.match(String((await w.call("WAKE", "clawcards_update", { template: "approval", vars }, woken)).error), /void/);
+    assert.equal((await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Replaced", tone: "bad" } }, woken)).ok, true);
+    assert.equal(w.cards.at(-1)!.actions.at(-1).label, "Replaced");
+  });
+
+  test("an update that would bring a card back is dropped if the card is voided while it waits", async () => {
+    const w = await open();
+    await w.call("R2", "clawcards_update", { template: "approval", vars });
+    await w.call("R2", "clawcards_update", { id, void: true });
+    w.reply("R2", "Still open: [K7QM].");
+    w.delivered("Still open: [K7QM].");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent, []);
+  });
+
+  test("an answer naming our own outcome is never counted, even if the content differs", async () => {
+    const w = await open();
+    const row = (await w.store.lookup(id))!;
+    const odd = { ...w.cards[0]!, footer: "changed", result: { actionId: "clawcards-outcome", renderer: 2, at: 1 } };
+    const v = judge({ card: odd, empty: false, self: false, chatGuid: "iMessage;-;+15550000001", chatRowid: 1, answersGuid: row.guid, fromMe: true, ownHandle: "+15550000001", sender: "", sentAt: 0 } as never, row, []);
+    assert.equal(v.kind, "ignore");
+    // Closed with the tapped action's own id, and read back altered: still not an answer.
+    await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Approved" } }, woken);
+    const closed = (await w.store.lookup(id))!;
+    const echo = { ...w.cards.at(-1)!, footer: "changed", result: { actionId: "approve-K7QM", renderer: 2, at: 1 } };
+    assert.equal(judge({ card: echo, empty: false, self: false, chatGuid: "iMessage;-;+15550000001", chatRowid: 1, answersGuid: closed.guid, fromMe: true, ownHandle: "+15550000001", sender: "", sentAt: 0 } as never, closed, []).kind, "ignore");
   });
 
   test("says what's wrong with a bad request, and changes nothing", async () => {

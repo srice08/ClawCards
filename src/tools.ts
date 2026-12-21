@@ -70,16 +70,20 @@ const textParam = {
 
 /** The most characters an outcome's label may have: it's drawn on one line. */
 const MAX_OUTCOME = 24;
-type Closing = { id: string; label: string; bad: boolean };
+type Closing = { id: string; label: string; bad: boolean; void?: true };
 
 /** What `id` and `outcome` ask for, null when neither is given, or why they can't be used. */
 function closingFrom(params: unknown): Closing | null | ToolResult<Details> {
-  const p = (params ?? {}) as { id?: unknown; outcome?: unknown; card?: unknown; template?: unknown; vars?: unknown };
-  if (p.id === undefined && p.outcome === undefined) return null;
+  const p = (params ?? {}) as { id?: unknown; outcome?: unknown; void?: unknown; card?: unknown; template?: unknown; vars?: unknown };
+  if (p.id === undefined && p.outcome === undefined && p.void === undefined) return null;
   if (p.card !== undefined || p.template !== undefined || p.vars !== undefined) {
     return fail("Give either `id` and `outcome` (to close the card as it was sent), or the new `card` or `template`, not both.");
   }
   if (typeof p.id !== "string" || !isStoreKey(p.id)) return fail("Closing a card needs its `id`, as it was sent.");
+  if (p.void !== undefined) {
+    if (p.void !== true || p.outcome !== undefined) return fail("`void` is only ever true, and goes with `id` alone.");
+    return { id: p.id, label: "", bad: false, void: true };
+  }
   const o = p.outcome as { label?: unknown; tone?: unknown } | undefined;
   if (typeof o !== "object" || o === null) return fail('Closing a card needs an `outcome`, such as {"label": "Approved"}.');
   const label = typeof o.label === "string" ? o.label.trim() : "";
@@ -462,6 +466,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
       description:
         "Replace a card you sent, in place in the same bubble: live status (queued, 60%, done), or closing a card " +
         "once it's answered or settled. To close one, give its `id` and an `outcome`: the card stays as it was, with that status where its buttons were. " +
+        "When a newer card replaces what it asked, give its `id` and `void`: true instead: nothing is sent, and its buttons stop counting. " +
         "For any other change give the whole card, with the same `id` and `summary`. " +
         "When you're answering a message, an update to a card with buttons goes right after your reply (Messages shows it at the bottom): " +
         "an unchanged update brings an open card back under the reply that restates it.",
@@ -470,7 +475,8 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         additionalProperties: false,
         properties: {
           ...cardOrTemplate,
-          id: { type: "string", description: "With `outcome`: the id of the sent card to close." },
+          id: { type: "string", description: "With `outcome` or `void`: the id of the sent card." },
+          void: { type: "boolean", description: "true when what the card asked was replaced or withdrawn: recorded, nothing sent." },
           outcome: {
             type: "object",
             additionalProperties: false,
@@ -503,6 +509,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
           const here = currentChat(ctx);
           const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
+          if (closing?.void) {
+            await store.register(card.id, storable({ ...prior, voided: true }));
+            return result(`Card "${card.id}" is void: nothing was sent, and a tap on it now approves nothing.`, { ok: true, cardId: card.id, voided: true });
+          }
           let base: Record<string, unknown> | undefined; // what an outcome closes
           if (closing && prior.status === "sent") {
             if (!prior.card) {
@@ -585,6 +595,9 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // may close it but not ask anything new.
           if (prior.leadIncludes !== undefined && given.text?.includes !== prior.leadIncludes && version.offers.length) {
             return fail(`Card "${card.id}" was sent with a text that had to include "${prior.leadIncludes}". Update it only from the same template and vars, or close it with "actions": []; to ask something new, send a new card after a reply that names it.`);
+          }
+          if (prior.voided && version.offers.length) {
+            return fail(`Card "${card.id}" is void: what it asked was replaced or withdrawn. Close it with an outcome, or ask again with a new card.`);
           }
           const dead = deadButtons(prior, version, config, deps.answers());
           if (dead) return fail(dead);

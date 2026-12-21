@@ -84,6 +84,10 @@ nothing in a card that you wouldn't put in a text to that chat.
    goes right after your reply (live status with none shows at once), and Messages shows it at the bottom: an unchanged update brings
    an open card back under the reply that restates it.
 
+When a newer card replaces what an open one asked, don't send a closing card:
+call `clawcards_update` with the old card's `id` and `"void": true`. Nothing is
+sent, and a tap on it no longer counts.
+
 For live status, call `clawcards_update` each time the state changes, and close
 it when it's done.
 
