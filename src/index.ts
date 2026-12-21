@@ -12,7 +12,7 @@ import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
 import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
 import { createWatcher } from "./watcher.ts";
-import { createProbe } from "./probe.ts";
+import { CLAIMS, createOutbox } from "./after-reply.ts";
 
 export const PLUGIN_ID = "clawcards";
 
@@ -26,14 +26,19 @@ const plugin = {
   configSchema,
   register(api: PluginApi) {
     const parsed = parseConfig(api.pluginConfig);
-    if (!parsed.ok) {
+    // Outside the gateway (listing CLI commands, discovery) only the tools are
+    // declared, and the runtime isn't touched: reading it there throws.
+    const full = (api.registrationMode ?? "full") === "full";
+    if (!parsed.ok && full) {
       api.logger.warn(`clawcards: not configured, so cards can't be sent: ${parsed.problems.join("; ")}`);
     }
-    const events = sessionEvents(api.runtime.system);
+    let events: ReturnType<typeof sessionEvents> | undefined;
+    const answers = () => (events ??= sessionEvents(api.runtime.system)) !== null;
     // Opened on first use: register stays synchronous and cheap.
     let store: KeyedStore<SentCard> | undefined;
     const cards = () => (store ??= openStore<SentCard>(api.runtime.state, STORE));
     let saved: KeyedStore<Template> | undefined;
+    let claims: KeyedStore<{ outcome: "sent" | "expired" }> | undefined;
     const warned = new Set<string>();
     const warnOnce = (msg: string) => {
       if (warned.has(msg)) return;
@@ -41,7 +46,19 @@ const plugin = {
       api.logger.warn(msg);
     };
     let imsg: Imsg | undefined;
-    const probe = createProbe(api.logger);
+    const imsgFor = () => {
+      if (!parsed.ok) throw new Error("unreachable: tools check the config first");
+      return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));
+    };
+    const outbox = full
+      ? createOutbox({
+        config: () => (parsed.ok ? parsed.config : null),
+        store: cards,
+        claims: () => (claims ??= openStore(api.runtime.state, CLAIMS)),
+        imsg: imsgFor,
+        logger: api.logger,
+      })
+      : undefined;
     api.registerTool(
       createToolFactory({
         config: parsed.ok ? parsed.config : null,
@@ -50,52 +67,68 @@ const plugin = {
         templates: () => (saved ??= openStore<Template>(api.runtime.state, TEMPLATES)),
         pinned: () => loadPinned(parsed.ok ? parsed.config.pinnedTemplates : [], warnOnce),
         reserved: () => pinnedNames(parsed.ok ? parsed.config.pinnedTemplates : []),
-        imsg: () => {
-          if (!parsed.ok) throw new Error("unreachable: tools check the config first");
-          return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));
-        },
+        imsg: imsgFor,
         chatGuid: (rowid) => {
           if (!parsed.ok) throw new Error("unreachable: tools check the config first");
           return chatGuidFor(parsed.config.chatDbPath, rowid);
         },
         logger: api.logger,
-        answers: events !== null,
-        probe,
+        answers,
+        ...(outbox ? { outbox } : {}),
       }),
       { names: [...TOOL_NAMES] },
     );
+    if (!full || !parsed.ok) return;
+    const { config } = parsed;
 
-    // Log-only (probe.ts): each handler returns undefined, so nothing changes.
-    // A gateway that doesn't know a hook may refuse it; the plugin works without.
-    const observe = (hook: string, add: () => void) => {
+    // The card after the reply (after-reply.ts). Each handler returns nothing,
+    // so no delivery changes; a gateway that refuses a hook still sends cards
+    // the old way (a tool call with no run queues nothing).
+    const hook = (name: string, add: () => void): boolean => {
       try {
         add();
+        return true;
       } catch (e) {
-        api.logger.warn(`clawcards: probe hook ${hook} not registered: ${(e as Error).message}`);
+        api.logger.warn(`clawcards: hook ${name} not registered, so cards go before the reply: ${(e as Error).message}`);
+        return false;
       }
     };
-    observe("before_tool_call", () => api.on("before_tool_call", (event, ctx) => { probe.beforeToolCall(event, ctx); return undefined; }));
-    observe("reply_payload_sending", () => api.on("reply_payload_sending", (event, ctx) => { probe.replyPayload(event, ctx); return undefined; }));
-    observe("message_sent", () => api.on("message_sent", (event, ctx) => { probe.messageSent(event, ctx); }));
+    const safe = <A extends unknown[]>(f: (...a: A) => void) => (...a: A): undefined => {
+      try {
+        f(...a);
+      } catch (e) {
+        api.logger.warn(`clawcards: after-reply hook failed, ignored: ${(e as Error).message}`);
+      }
+      return undefined;
+    };
+    // before_tool_call last, and only if both others took: a run id with no
+    // way to arm or send would queue cards that never go.
+    const replyHooked = hook("reply_payload_sending", () => api.on("reply_payload_sending", safe((e, c) => outbox!.replyPayload(e, c))));
+    const sentHooked = hook("message_sent", () => api.on("message_sent", safe((e, c) => outbox!.messageSent(e, c))));
+    if (replyHooked && sentHooked) hook("before_tool_call", () => api.on("before_tool_call", safe((e, c) => outbox!.beforeToolCall(e, c))));
 
-    if (!parsed.ok) return;
-    const { config } = parsed;
-    if (!events) {
-      api.logger.error("clawcards: this OpenClaw version can't wake an agent from a plugin, so answers to cards won't be read; use 2026.10.4 or later");
-      return;
-    }
     let watcher: ReturnType<typeof createWatcher> | undefined;
+    let sweeper: ReturnType<typeof setInterval> | undefined;
     api.registerService({
       id: "clawcards-answers",
       async start() {
         await watcher?.stop();
+        watcher = undefined;
+        clearInterval(sweeper);
+        sweeper = setInterval(() => void outbox!.sweep().catch((e) => api.logger.warn(`clawcards: sweep failed: ${(e as Error).message}`)), 60_000);
+        sweeper.unref?.();
+        const ev = (events ??= sessionEvents(api.runtime.system));
+        if (!ev) {
+          api.logger.error("clawcards: this OpenClaw version can't wake an agent from a plugin, so answers to cards won't be read; use 2026.10.4 or later");
+          return;
+        }
         watcher = createWatcher({
           open: () => openChatDb(config.chatDbPath, config.balloonId),
           cards: cards(),
           deliveries: openStore<Delivery>(api.runtime.state, DELIVERIES),
           position: openStore<{ rowid: number }>(api.runtime.state, POSITION),
           taps: openStore<{ claim: string }>(api.runtime.state, TAPS),
-          events,
+          events: ev,
           owners: config.owners,
           logger: api.logger,
           pollMs: config.pollMs,
@@ -105,6 +138,8 @@ const plugin = {
         watcher.start();
       },
       async stop() {
+        clearInterval(sweeper);
+        sweeper = undefined;
         await watcher?.stop();
         watcher = undefined;
       },

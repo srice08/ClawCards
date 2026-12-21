@@ -34,9 +34,9 @@ Send a card when the person's answer fits a few taps:
 
 Write plain text instead for conversation, open questions and long
 explanations. When a card asks for a decision that needs reading first (a
-proposal in full, the reasoning behind it), send that as the card's `text`:
-the message goes just before the card, and the card keeps only the gist and
-the buttons. Cards only reach iPhones over iMessage: from any other channel,
+proposal in full, the reasoning behind it), write that as your reply: in the
+conversation you're in, the card waits and goes right after your reply, so the
+card keeps only the gist and the buttons. Cards only reach iPhones over iMessage: from any other channel,
 send one only with `chat` set to one of the plugin's allowed recipients. One card per decision. If the person just asked a question, answer it;
 don't turn every reply into a card.
 
@@ -48,26 +48,34 @@ nothing in a card that you wouldn't put in a text to that chat.
 1. **Draft** the card as JSON (anatomy below), or, if a template fits, fill it
    (see Templates).
 2. **Validate** with `clawcards_validate` and fix every problem it lists.
-3. **Send** with `clawcards_send`. Put what they should read before tapping in
-   `text`: it goes as a message just before the card, to the same chat. Once
-   both are sent, don't repeat the text in your reply. Without `text`, the
-   card's `summary` is its text. Don't wait for the answer; end your turn.
-   If the send failed, the result says what reached the chat and what to
-   reply.
+3. **Send** with `clawcards_send`, then write your reply as usual: in the
+   conversation you're in, the card is queued and goes right after your
+   reply, so what they should read before tapping goes in the reply. Never
+   reply `NO_REPLY` after a card. If its template needs a code (an approval's
+   `[CODE]`), the card goes only if your reply includes it. To another chat
+   (`chat`), the card goes at once, with an optional `text` just before it.
+   Don't wait for the answer; end your turn. If a send fails at once, the
+   result says what reached the chat and what to reply; a queued card that
+   can't go after your reply (the reply didn't name its code, or the send
+   failed) is dropped and only logged, and your reply still holds the code,
+   so typing it works.
 4. **An answer arrives** as a new turn that starts with
    `[ClawCards] Someone answered a card you sent`, followed by the facts:
 
    ```text
    [ClawCards] Someone answered a card you sent: they tapped "<label>".
    {"cardId": …, "card": <summary>, "action": {"id", "label", "value"?},
-    "template": <name>?, "pinned": true?, "values": {<input name>: <value>}?,
+    "template": <name>?, "pinned": true?, "followedReply": true?,
+    "values": {<input name>: <value>}?,
     "from": <sender>, "in": "group chat"?, "at": <time>}
    ```
 
 5. **Act on it**, then **close the card** with `clawcards_update`: the same `id`
    and `summary`, `"actions": []`, and a header badge with the outcome. If the
    send or the answer said the card **can't be updated**, reply in a message
-   instead.
+   instead. In the conversation you're in, an update also goes right after
+   your reply, and Messages shows it at the bottom: an unchanged update brings
+   an open card back under the reply that restates it.
 
 For live status, call `clawcards_update` each time the state changes, and close
 it when it's done.
@@ -94,9 +102,10 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   with only the required ones, and checks both cards: make the `id` slot
   required. A var's text is only text: it can't add slots or nodes.
 - **`ttlMinutes`** makes each filled card expire that long after it's sent.
-- **`text`** (`{"required": true, "includes": "[{{code}}]"}`) makes a send from
-  the template need a lead `text`, holding that string once filled: an
-  approval card then never goes out without the proposal it answers. To ask
+- **`text`** (`{"required": true, "includes": "[{{code}}]"}`) makes a card from
+  the template go only after a reply holding that string once filled (or, to
+  another chat, with a lead `text` holding it): an approval card then never
+  goes out without the proposal it answers. To ask
   about something else, send a new card with its own text, not an update. `list`
   shows which templates need one.
 - **Pinned** templates are your owner's, listed as pinned. You can use them but

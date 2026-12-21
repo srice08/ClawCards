@@ -295,18 +295,26 @@ can't (a Mac without the app, a notification).
   and controls (but tab and line breaks) are refused in a text. send-rich has
   no file option, so the text is in imsg's argv, unlike the card URL.
 
-**4c. The card after the reply (in design)** — on a turn that needs a reply,
-OpenClaw doesn't accept `NO_REPLY` after a plugin's send: only a messaging
-tool's send or the final reply counts as the answer, so it asks the model again
-and the text goes twice. The plan is for the agent's normal reply to be the
-text, with the card sent from a `message_sent` hook once that reply has gone,
-tied to the turn by its run id. First, a log-only probe (`src/probe.ts`): for
-five minutes after each card sent to the current conversation, it logs, as
-true/false only, whether `before_tool_call` carried a run id that `execute` can
-find by its call id, and whether each `reply_payload_sending` and `message_sent`
-in that session is the card's run and names the card's `text.includes`. Its
-handlers return nothing, so delivery is unchanged; it never logs ids, chats or
-text.
+**4c. The card after the reply (0.1.0-beta.7)** — on a turn that needs a
+reply, OpenClaw doesn't accept `NO_REPLY` after a plugin's send: only a
+messaging tool's send or the final reply counts as the answer, so it asks the
+model again and the text went twice. Now, in the conversation being answered,
+`clawcards_send` and `clawcards_update` queue (`src/after-reply.ts`) and the
+agent's own reply is the text. `before_tool_call` gives each call its run;
+`reply_payload_sending` arms the run's batch when its final reply names what
+the cards require (an approval's `[CODE]`; it never edits the reply);
+`message_sent` carries no run (seen live in 0.1.0-beta.6's log-only probe), so
+the first message sent in that session after arming decides: sent within
+60 s and naming the same code, and the batch goes after a 1.5 s quiet window,
+closing updates first and the new card last; anything else disarms it, and it
+expires unsent (10 min unarmed), freeing the id. Each item ends one way under a
+claim in the gateway's store; a sweep retires cards a restart left queued. A
+queued update records its version only when it goes; the version sent this way
+is marked, and its taps say `"followedReply": true`. `text` is refused for the
+current conversation, one new card per turn. Cards to another chat, and calls
+with no run (a gateway without these hooks), keep the immediate path. Outside
+the gateway (`registrationMode` other than `full`, e.g. listing CLI commands)
+only the tools are declared and the runtime isn't read.
 
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
