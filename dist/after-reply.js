@@ -1,0 +1,393 @@
+// The card after the reply. On a turn that needs an answer, OpenClaw counts
+// only the agent's final reply (or a messaging tool's send) as that answer: a
+// plugin's own send followed by NO_REPLY makes it ask the model again, and the
+// text goes twice. So cards and updates for the conversation the agent is
+// answering wait here, and go right after the agent's own reply is delivered.
+//
+// A run (one turn) queues at most one new card and any number of updates: its
+// batch. The run's first final reply payload arms it (reply_payload_sending
+// carries the run). message_sent doesn't carry one (OpenClaw 2026.10.4,
+// durable iMessage delivery), so the first message sent in that session after
+// arming starts the reply's burst: messages less than a quiet window apart
+// belong to it, and a failed one ends it. When the burst ends, each item goes
+// if what was delivered names what it requires (an approval's "[CODE]");
+// others expire, unsent. Each item ends one way, sent or expired, under a claim
+// in the gateway's store. Logs name cards by id only: never chats or text.
+import { createHash } from "node:crypto";
+import { ImsgError } from "./imsg.js";
+import { HIDDEN } from "./hidden.js";
+import { withCardLock } from "./locks.js";
+import { keepVersions, storable } from "./store.js";
+/** How long a batch may wait for its run's reply, from its last item queued. */
+export const QUEUE_TTL_MS = 10 * 60_000;
+/** How soon after arming the reply must start arriving. */
+export const ARM_WINDOW_MS = 60_000;
+/** Quiet that ends a reply's burst of messages (the gateway reports a delivery's messages together). */
+export const AFTER_REPLY_MS = 3000;
+const CALL_TTL_MS = 30 * 60_000;
+const MAX_CALLS = 500;
+/** Claims: one per queued item, "sent" or "expired". */
+export const CLAIMS = { namespace: "after-reply-claims", maxEntries: 5000, defaultTtlMs: 7 * 24 * 3600 * 1000 };
+const realTimers = {
+    set(fn, ms) {
+        const t = setTimeout(fn, ms);
+        t.unref?.();
+        return () => clearTimeout(t);
+    },
+};
+// Outlive one registration, like the watcher's inFlight: a config change
+// registers the plugin again while a run's tools and hooks are in flight.
+const calls = new Map();
+const batches = new Map();
+/** Runs whose batch has ended: a late call there can't start another. */
+const finished = new Set();
+const MAX_FINISHED = 1000;
+let nextSeq = 1;
+/** For tests: forget everything queued. */
+export function resetAfterReply() {
+    for (const b of batches.values())
+        b.timer?.();
+    calls.clear();
+    batches.clear();
+    finished.clear();
+}
+const MAX_WORDS = 2000; // the comparison below is quadratic
+/** Letters and digits only: the channel strips markdown and redraws bullets before it reports a message. */
+const words = (s) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/**
+ * Whether a delivered message is this payload, or a piece of it if the channel
+ * split a long one. Another plugin may rewrite a few words on the way out (one
+ * that swaps placeholders for names, say), so equality is too strict. A piece
+ * of under 5 words proves little: it counts only once the reply has begun.
+ */
+export function samePayload(payload, delivered, begun = false) {
+    const a = words(payload);
+    const b = words(delivered);
+    if (!a.length || !b.length)
+        return false;
+    if (a.join(" ") === b.join(" "))
+        return true;
+    if ((begun || b.length >= 5) && ` ${a.join(" ")} `.includes(` ${b.join(" ")} `))
+        return true;
+    if (a.length > MAX_WORDS || b.length > MAX_WORDS)
+        return false;
+    const row = new Array(b.length + 1).fill(0);
+    for (let i = 1; i <= a.length; i++) {
+        let diag = 0;
+        for (let j = 1; j <= b.length; j++) {
+            const up = row[j];
+            row[j] = a[i - 1] === b[j - 1] ? diag + 1 : Math.max(row[j], row[j - 1]);
+            diag = up;
+        }
+    }
+    const common = row[b.length];
+    if (common / Math.max(a.length, b.length) >= 0.8)
+        return true;
+    return b.length >= 5 && b.length < a.length && common / b.length >= 0.9;
+}
+const callKey = (sessionKey, toolCallId) => `${sessionKey}\u0000${toolCallId}`;
+/** Short and fixed-length, whatever the card id: the store takes keys of 512 bytes at most. */
+export const claimKey = (cardId, runId, itemKey) => `flush:${createHash("sha256").update(`${cardId}\u0000${runId}\u0000${itemKey}`).digest("hex").slice(0, 40)}`;
+const normal = (s) => s.normalize("NFKC");
+export function createOutbox(deps) {
+    const now = deps.now ?? Date.now;
+    const timers = deps.timers ?? realTimers;
+    const log = deps.logger;
+    const schedule = (b, ms, fn) => {
+        b.timer?.();
+        b.timer = timers.set(fn, ms);
+    };
+    const live = (runId) => {
+        const b = batches.get(runId);
+        return b && b.state !== "done" ? b : undefined;
+    };
+    function ensure(runId, sessionKey) {
+        const b = live(runId);
+        if (b)
+            return b.sessionKey === sessionKey ? b : null;
+        if (finished.has(runId))
+            return null;
+        const fresh = { seq: nextSeq++, runId, sessionKey, items: [], sendReserved: false, state: "queued", replies: [], delivered: "" };
+        batches.set(runId, fresh);
+        schedule(fresh, QUEUE_TTL_MS, () => void expire(fresh, "no reply in time"));
+        return fresh;
+    }
+    const claim = (runId, item, outcome) => deps.claims().registerIfAbsent(claimKey(item.cardId, runId, item.key), { outcome });
+    async function expireItem(runId, item, why) {
+        try {
+            if (!(await claim(runId, item, "expired")))
+                return;
+            if (item.kind === "send") {
+                await withCardLock(item.cardId, async () => {
+                    const row = await deps.store().lookup(item.cardId);
+                    if (row?.status === "queued" && row.queue?.key === item.key && row.queue.runId === runId)
+                        await deps.store().delete(item.cardId);
+                });
+            }
+            log.info(`clawcards: ${item.kind === "send" ? "card" : "update to card"} ${item.cardId} dropped, unsent (${why})`);
+        }
+        catch (e) {
+            log.warn(`clawcards: couldn't drop queued ${item.cardId}: ${e.message}`);
+        }
+    }
+    /** Ended: takes nothing more. Stays in `batches` (so the sweep leaves its cards) until `forget`. */
+    function end(b) {
+        b.state = "done";
+        b.timer?.();
+        finished.add(b.runId);
+        while (finished.size > MAX_FINISHED)
+            finished.delete(finished.values().next().value);
+    }
+    const forget = (b) => batches.get(b.runId) === b && batches.delete(b.runId);
+    async function expire(b, why) {
+        if (b.state === "done")
+            return;
+        end(b);
+        try {
+            for (const item of b.items)
+                await expireItem(b.runId, item, why);
+        }
+        finally {
+            forget(b);
+        }
+    }
+    async function sendOne(runId, item, config) {
+        const store = deps.store();
+        const imsg = deps.imsg();
+        // Marked only if it required something and the reply named it (settleItems checked).
+        const led = item.needs !== undefined ? { led: true } : {};
+        if (item.kind === "send") {
+            const row = await store.lookup(item.cardId);
+            if (row?.status !== "queued" || row.queue?.key !== item.key || row.queue.runId !== runId) {
+                return log.warn(`clawcards: queued card ${item.cardId} is gone; not sent`);
+            }
+            const versions = row.versions.map((v, i) => (i === row.versions.length - 1 ? { ...v, ...led } : v));
+            const { queue: _q, ...rest } = row;
+            const sending = storable({ ...rest, status: "sending", sentAt: now(), updatedAt: now(), versions });
+            await store.register(item.cardId, sending);
+            let sent;
+            try {
+                sent = await imsg.sendBalloon({ target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary });
+            }
+            catch (e) {
+                if (e instanceof ImsgError && e.uncertain)
+                    await store.register(item.cardId, { ...sending, status: "unknown" });
+                else
+                    await store.delete(item.cardId);
+                return log.warn(`clawcards: card ${item.cardId} after the reply failed: ${e.message}`);
+            }
+            await store.register(item.cardId, storable({ ...sending, status: "sent", guid: sent.guid, session: sent.session }));
+            return log.info(`clawcards: sent card ${item.cardId} after the reply`);
+        }
+        // An update: to the card as it stands now.
+        const prior = await store.lookup(item.cardId);
+        if (prior?.status !== "sent" || !prior.session || !prior.guid) {
+            return log.warn(`clawcards: update to card ${item.cardId} not sent: the card can't be updated now`);
+        }
+        if ((prior.nextVersion ?? 1) !== item.base) {
+            return log.info(`clawcards: update to card ${item.cardId} dropped, unsent (the card changed while it waited)`);
+        }
+        const versions = prior.versions ?? [];
+        const last = versions.at(-1);
+        const same = last?.print === item.version.print;
+        const version = same ? { ...last, ...led } : { ...item.version, n: prior.nextVersion ?? 1, ...led };
+        const next = same
+            ? { ...prior, versions: [...versions.slice(0, -1), version] }
+            : { ...prior, versions: keepVersions([...versions, version]), nextVersion: version.n + 1 };
+        // Recorded before sending, as an immediate update is: it can be tapped before imsg returns.
+        await store.register(item.cardId, storable(next));
+        try {
+            await imsg.sendBalloon({
+                target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary,
+                session: prior.session, replaceGuid: prior.guid,
+            });
+        }
+        catch (e) {
+            if (!(e instanceof ImsgError && e.uncertain))
+                await store.register(item.cardId, storable({ ...prior, nextVersion: next.nextVersion }));
+            return log.warn(`clawcards: update to card ${item.cardId} after the reply failed: ${e.message}`);
+        }
+        await store.register(item.cardId, storable({ ...next, updatedAt: now(), updates: prior.updates + 1 }));
+        log.info(`clawcards: updated card ${item.cardId} after the reply`);
+    }
+    /** The reply's burst is over: each item goes if it was named, closing updates first and the new card last. */
+    async function settle(b) {
+        if (b.state !== "collecting")
+            return;
+        end(b);
+        try {
+            await settleItems(b);
+        }
+        finally {
+            forget(b);
+        }
+    }
+    async function settleItems(b) {
+        const config = deps.config();
+        const rank = (i) => (i.kind === "send" ? 2 : i.closing ? 0 : 1);
+        for (const item of [...b.items].sort((x, y) => rank(x) - rank(y))) {
+            if (!config || (item.needs !== undefined && !b.delivered.includes(item.needs))) {
+                await expireItem(b.runId, item, "the reply didn't name it");
+                continue;
+            }
+            if (item.needs !== undefined && HIDDEN.test(b.delivered)) {
+                await expireItem(b.runId, item, "the reply has hidden characters or a direction override");
+                continue;
+            }
+            try {
+                if (!(await claim(b.runId, item, "sent")))
+                    continue;
+                await withCardLock(item.cardId, () => sendOne(b.runId, item, config));
+            }
+            catch (e) {
+                log.warn(`clawcards: ${item.cardId} after the reply failed: ${e.message}`);
+            }
+        }
+    }
+    return {
+        /** before_tool_call: which run each of our calls belongs to, per session. */
+        beforeToolCall(event, ctx) {
+            const runId = event.runId ?? ctx.runId;
+            // Any tool call means what the run has said so far wasn't its reply yet.
+            const b = runId ? live(runId) : undefined;
+            if (b && b.sessionKey === ctx.sessionKey && (b.state === "armed" || b.state === "collecting")) {
+                b.state = "queued";
+                b.replies = [];
+                b.delivered = "";
+                schedule(b, QUEUE_TTL_MS, () => void expire(b, "no reply in time"));
+            }
+            if (event.toolName !== "clawcards_send" && event.toolName !== "clawcards_update")
+                return;
+            const id = event.toolCallId ?? ctx.toolCallId;
+            if (!id || !runId || !ctx.sessionKey)
+                return;
+            const t = now();
+            for (const [k, v] of calls)
+                if (t - v.at > CALL_TTL_MS)
+                    calls.delete(k);
+            while (calls.size >= MAX_CALLS)
+                calls.delete(calls.keys().next().value);
+            calls.set(callKey(ctx.sessionKey, id), { runId, at: t });
+        },
+        /** The run a tool call belongs to, if its hook told us; read once. */
+        runOf(toolCallId, sessionKey) {
+            const k = callKey(sessionKey, toolCallId);
+            const found = calls.get(k);
+            calls.delete(k);
+            return found?.runId ?? null;
+        },
+        /**
+         * Takes the run's one new-card slot, synchronously (parallel calls can't
+         * both get it): the item key for the card, or null if it's taken.
+         */
+        reserveSend(runId, sessionKey) {
+            const b = ensure(runId, sessionKey);
+            if (!b || b.sendReserved || b.state !== "queued")
+                return null;
+            b.sendReserved = true;
+            return `send:${b.seq}`;
+        },
+        releaseSend(runId) {
+            const b = live(runId);
+            if (b)
+                b.sendReserved = false;
+        },
+        /** Queues an item for the run; false if the run can't take it (another session's, or already replying). */
+        queue(runId, sessionKey, item) {
+            const b = ensure(runId, sessionKey);
+            if (!b || b.state !== "queued")
+                return false;
+            const key = item.kind === "send" ? item.key : `update:${b.seq}:${b.items.length}`;
+            // A later update to the same card replaces an earlier one: only the last shows.
+            if (item.kind === "update")
+                b.items = b.items.filter((i) => !(i.kind === "update" && i.cardId === item.cardId));
+            b.items.push({ ...item, key });
+            schedule(b, QUEUE_TTL_MS, () => void expire(b, "no reply in time"));
+            return true;
+        },
+        /**
+         * reply_payload_sending: the run's reply (final, or streamed in blocks) arms
+         * its batch, and is what counts as its reply. Never edits it.
+         */
+        replyPayload(event, ctx) {
+            if (event.kind === "tool")
+                return;
+            const b = live(event.runId ?? ctx.runId ?? "");
+            if (!b)
+                return;
+            if (typeof event.payload?.text === "string" && b.replies.length < 500)
+                b.replies.push(normal(event.payload.text));
+            if (b.state !== "queued")
+                return;
+            b.state = "armed";
+            b.armedAt = now();
+            b.armedSession = event.sessionKey ?? ctx.sessionKey ?? b.sessionKey;
+            schedule(b, ARM_WINDOW_MS, () => void expire(b, "its reply wasn't delivered in time"));
+        },
+        /** message_sent: no run on it, so the first send in the session after arming starts the reply's burst. */
+        messageSent(event, ctx) {
+            const session = event.sessionKey ?? ctx.sessionKey;
+            if (!session)
+                return;
+            const content = typeof event.content === "string" ? normal(event.content) : "";
+            for (const b of [...batches.values()]) {
+                if (b.armedSession !== session || (b.state !== "armed" && b.state !== "collecting"))
+                    continue;
+                // Another run's message in the session (a heartbeat, a tap's turn) isn't this reply.
+                if (!b.replies.some((r) => samePayload(r, content, b.state === "collecting"))) {
+                    log.info(`clawcards: a message sent while ${b.items.map((i) => i.cardId).join(", ")} waits isn't the reply (${words(content).length} words)`);
+                    continue;
+                }
+                if (event.success === false) {
+                    // Before any of the reply arrived, nothing goes; after some did, what arrived decides.
+                    if (b.state === "armed")
+                        void expire(b, "its reply failed");
+                    else
+                        schedule(b, 0, () => void settle(b));
+                    continue;
+                }
+                if (event.success !== true)
+                    continue; // unknown: neither part of the reply nor a failure
+                if (b.state === "armed") {
+                    if (now() - b.armedAt > ARM_WINDOW_MS) {
+                        void expire(b, "its reply wasn't delivered in time");
+                        continue;
+                    }
+                    b.state = "collecting";
+                }
+                b.delivered += `${content}\n`;
+                schedule(b, AFTER_REPLY_MS, () => void settle(b));
+            }
+        },
+        /** Queued cards a stopped gateway left: nothing in memory will send them. */
+        async sweep() {
+            const store = deps.store();
+            const t = now();
+            const deadline = QUEUE_TTL_MS + ARM_WINDOW_MS + AFTER_REPLY_MS;
+            for (const { key, value } of await store.entries()) {
+                try {
+                    if (value.status !== "queued" || t - value.sentAt <= deadline)
+                        continue;
+                    // Any batch still holding it, settling included, decides its fate.
+                    if ([...batches.values()].some((b) => b.items.some((i) => i.cardId === key)))
+                        continue;
+                    const q = value.queue ?? { runId: "none", key: "none" };
+                    const won = await deps.claims().registerIfAbsent(claimKey(key, q.runId, q.key), { outcome: "expired" });
+                    // A flush that claimed it and then stopped before sending leaves it
+                    // queued for good; long past any send, it's safe to retire anyway.
+                    if (!won && t - value.sentAt <= 2 * deadline)
+                        continue;
+                    await withCardLock(key, async () => {
+                        const row = await store.lookup(key);
+                        if (row?.status === "queued")
+                            await store.delete(key);
+                    });
+                    log.info(`clawcards: card ${key} dropped, unsent (left queued by a restart)`);
+                }
+                catch (e) {
+                    log.warn(`clawcards: sweep of ${key} failed: ${e.message}`);
+                }
+            }
+        },
+    };
+}
