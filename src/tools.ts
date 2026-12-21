@@ -35,6 +35,8 @@ export type ToolDeps = {
   logger: PluginLogger;
   /** Whether answers to cards can reach an agent here. */
   answers: boolean;
+  /** Log-only diagnostics (probe.ts); absent in tests that don't need it. */
+  probe?: Pick<import("./probe.ts").Probe, "sent">;
   now?: () => number;
 };
 
@@ -239,7 +241,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           },
         },
       },
-      async execute(_id, params, signal) {
+      async execute(callId, params, signal) {
         const p = params as { chat?: unknown };
         if (!deps.config) return notConfigured();
         const config = deps.config;
@@ -366,6 +368,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             );
           }
           deps.logger.info(`clawcards: sent ${text === null ? "" : "text and "}card ${card.id}`);
+          if (target.key === here?.key) deps.probe?.sent(callId, ctx.sessionKey, given.text?.includes ?? null);
           const caveat =
             (sent.session ? "" : " imsg returned no session, so this card can't be updated in place.") +
             // chat_id:N doesn't say whether it's a group.

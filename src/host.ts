@@ -101,11 +101,17 @@ export type PluginApi = {
   logger: PluginLogger;
   registerTool: (tool: AgentTool | ToolFactory, opts?: { name?: string; names?: string[] }) => void;
   registerService: (service: PluginService) => void;
-  /** src/plugins/hook-types.ts: handled ends the message before the model sees it. */
-  on: (
-    hook: "before_dispatch",
-    handler: (event: { messageId?: string; content: string; channel?: string }) => Promise<{ handled: true } | undefined>,
-  ) => void;
+  /** src/plugins/hook-types.ts (PluginHookHandlerMap, the hooks we use) */
+  on: {
+    /** handled ends the message before the model sees it. */
+    (hook: "before_dispatch", handler: (event: { messageId?: string; content: string; channel?: string }) => Promise<{ handled: true } | undefined>): void;
+    /** Awaited before the tool runs; undefined lets it run unchanged. */
+    (hook: "before_tool_call", handler: (event: { toolName?: string; runId?: string; toolCallId?: string }, ctx: { runId?: string; toolCallId?: string }) => undefined): void;
+    /** undefined leaves the payload unchanged. */
+    (hook: "reply_payload_sending", handler: (event: { payload?: { text?: string }; kind?: string; sessionKey?: string; runId?: string }, ctx: { sessionKey?: string; runId?: string }) => undefined): void;
+    /** Observation only. */
+    (hook: "message_sent", handler: (event: { success?: boolean; content?: string; sessionKey?: string; runId?: string }, ctx: { sessionKey?: string; runId?: string }) => void): void;
+  };
   runtime: {
     /** The first from about 2026.11; the others before it (see legacy.ts). */
     system: Partial<SessionEvents> & Partial<LegacyWake>;

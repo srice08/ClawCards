@@ -12,6 +12,7 @@ import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
 import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
 import { createWatcher } from "./watcher.ts";
+import { createProbe } from "./probe.ts";
 
 export const PLUGIN_ID = "clawcards";
 
@@ -40,6 +41,7 @@ const plugin = {
       api.logger.warn(msg);
     };
     let imsg: Imsg | undefined;
+    const probe = createProbe(api.logger);
     api.registerTool(
       createToolFactory({
         config: parsed.ok ? parsed.config : null,
@@ -58,9 +60,23 @@ const plugin = {
         },
         logger: api.logger,
         answers: events !== null,
+        probe,
       }),
       { names: [...TOOL_NAMES] },
     );
+
+    // Log-only (probe.ts): each handler returns undefined, so nothing changes.
+    // A gateway that doesn't know a hook may refuse it; the plugin works without.
+    const observe = (hook: string, add: () => void) => {
+      try {
+        add();
+      } catch (e) {
+        api.logger.warn(`clawcards: probe hook ${hook} not registered: ${(e as Error).message}`);
+      }
+    };
+    observe("before_tool_call", () => api.on("before_tool_call", (event, ctx) => { probe.beforeToolCall(event, ctx); return undefined; }));
+    observe("reply_payload_sending", () => api.on("reply_payload_sending", (event, ctx) => { probe.replyPayload(event, ctx); return undefined; }));
+    observe("message_sent", () => api.on("message_sent", (event, ctx) => { probe.messageSent(event, ctx); }));
 
     if (!parsed.ok) return;
     const { config } = parsed;
