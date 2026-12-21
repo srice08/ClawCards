@@ -503,17 +503,23 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
           const here = currentChat(ctx);
           const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
+          let base: Record<string, unknown> | undefined; // what an outcome closes
           if (closing && prior.status === "sent") {
             if (!prior.card) {
               return fail(`Card "${card.id}" was sent before outcomes were kept: close it with the whole \`card\`, "actions": [] and a header badge.`);
             }
             try {
-              const asked = prior.versions?.findLast((v) => v.offers.length);
-              if (asked?.inputs.length) {
+              // An update queued earlier in this turn is what the card would show.
+              const waiting = runId ? deps.outbox?.queuedCard(runId, card.id) : undefined;
+              const shown = prior.versions?.at(-1);
+              if (!waiting && !shown?.closed && shown?.print !== fingerprint(prior.card)) {
+                return fail(`Card "${card.id}" shows something else now than when it had buttons: close it with the whole \`card\` as it should look, "actions": [] and a header badge.`);
+              }
+              base = waiting ?? prior.card;
+              if (cardVersion(base, 0).inputs.length) {
                 return fail(`Card "${card.id}" has inputs they may have filled in, and an outcome wouldn't show them: close it with the whole \`card\`, showing what they chose, "actions": [] and a header badge.`);
               }
-              // An update queued earlier in this turn is what the card would show.
-              const base = (runId && deps.outbox?.queuedCard(runId, card.id)) || prior.card;
+              const asked = prior.versions?.findLast((v) => v.offers.length);
               const tapped = prior.answered && prior.answered.n === asked?.n ? prior.answered.actionId : undefined;
               ({ card, url } = closedCard(base as Card, closing.label, closing.bad, now() / 1000, tapped));
             } catch (e) {
@@ -573,7 +579,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // A version is trusted for what it was made from, not what came before:
           // a hand-written update to a pinned template's card isn't pinned. (An
           // update identical to the last version is that version, as it was.)
-          const version: CardVersion = { ...cardVersion(card, number), ...made, ...(closing ? { offers: [], inputs: [] } : {}) };
+          const version: CardVersion = { ...cardVersion(card, number), ...made, ...(closing ? { offers: [], inputs: [], closed: true as const } : {}) };
           // A card whose text had to name something keeps its buttons only for
           // what it named: any other update to it (freehand, another template)
           // may close it but not ask anything new.
@@ -592,7 +598,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
             if (!deps.outbox.queue(runId, ctx.sessionKey!, {
               kind: "update", cardId: card.id, target, url, summary: card.summary,
-              version, closing: version.offers.length === 0, base: number, ...(keep ? { card } : {}), ...(needs !== undefined ? { needs } : {}),
+              version, closing: version.offers.length === 0, base: number, ...(keep ? { card } : base ? { card: base } : {}), ...(needs !== undefined ? { needs } : {}),
             })) {
               return fail("Your reply is already going out, so this update can't follow it. Make it in a later turn.");
             }

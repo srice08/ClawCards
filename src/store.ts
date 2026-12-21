@@ -19,6 +19,8 @@ export type CardVersion = {
   pinned?: true;
   /** Sent after a delivered message that named what it required: the agent's reply (after-reply.ts) or its lead text. */
   led?: true;
+  /** The card on record, closed with an outcome: a later outcome can start from it again. */
+  closed?: true;
 };
 
 export type SentCard = {

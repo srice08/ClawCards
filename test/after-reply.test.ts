@@ -701,11 +701,12 @@ describe("closing a card with its outcome", () => {
     assert.match(String(d.error), /filled in.*whole `card`/);
   });
 
-  test("closing starts from the card with its buttons, not from an earlier closing card", async () => {
+  test("refuses once the card shows something else, rather than bring back old content", async () => {
     const w = await open();
     await w.call("WAKE", "clawcards_update", { card: fillClosed(vars) }, woken);
-    await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Failed", tone: "bad" } }, woken);
-    assert.deepEqual(w.cards.at(-1)!.body, w.cards[0]!.body);
+    const d = await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Done" } }, woken);
+    assert.match(String(d.error), /shows something else now.*whole `card`/);
+    assert.equal(w.sent.length, 1);
   });
 
   test("closing after an update queued in the same turn keeps that update's content", async () => {
@@ -721,6 +722,18 @@ describe("closing a card with its outcome", () => {
     assert.equal(w.sent.length, 1);
     assert.equal(w.cards.at(-1)!.body[2].title, "Fri 2–4");
     assert.equal(w.cards.at(-1)!.actions.at(-1).label, "Booked");
+    // A later outcome starts from what the chat shows, not from the first card.
+    assert.equal((await w.call("WAKE", "clawcards_update", { id: "slot", outcome: { label: "Failed", tone: "bad" } }, woken)).ok, true);
+    assert.equal(w.cards.at(-1)!.body[2].title, "Fri 2–4");
+    assert.equal(w.cards.at(-1)!.actions.at(-1).label, "Failed");
+  });
+
+  test("inputs added by an update queued in the same turn count too", async () => {
+    const w = world();
+    await sendRows(w);
+    const form = { ...rows(), body: [...rows().body, { type: "chips", name: "time", options: ["9", "10"] }] };
+    assert.equal((await w.call("R2", "clawcards_update", { card: form })).queued, true);
+    assert.match(String((await w.call("R2", "clawcards_update", { id: "slot", outcome: { label: "Booked" } })).error), /filled in/);
   });
 
   test("says what's wrong with a bad request, and changes nothing", async () => {
