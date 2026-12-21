@@ -203,6 +203,25 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     };
   }
 
+  /**
+   * A line naming the pinned cards still waiting for an answer in this chat, for
+   * the agent to void if the one it's sending replaces them. Never voided here:
+   * more than one can be open on purpose.
+   */
+  async function stillOpen(ctx: ToolContext, chatKey: string, made: Made, id: string): Promise<string> {
+    if (!made.pinned) return "";
+    const t = now() / 1000;
+    const open = (await deps.store().entries()).map((e) => e.value).filter((c) => {
+      const last = c.versions?.at(-1);
+      return c.cardId !== id && c.status === "sent" && !c.voided && c.chatKey === chatKey && c.origin?.pinned
+        && (c.agentId ?? null) === (ctx.agentId ?? null)
+        && !!last?.offers.length && c.answered?.n !== last.n && (last.exp === undefined || last.exp > t);
+    });
+    if (!open.length) return "";
+    const ids = open.slice(-5).map((c) => c.cardId).join(", ");
+    return ` Still open here: ${ids}. If this replaces ${open.length === 1 ? "it, void it" : "any, void those"} with clawcards_update (\`id\` and \`void\`: true).`;
+  }
+
   return (ctx: ToolContext): AgentTool[] => {
     /**
      * The run whose reply a card can wait for: only one that answers a message.
@@ -332,7 +351,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               ? ` It goes only if your reply includes "${rule.includes}": write the whole of what it asks there.`
               : "";
             return result(
-              `Card "${card.id}" is queued: it goes right after your reply.${must} Write your reply now as you would without a card; don't describe the card, and never reply NO_REPLY.`,
+              `Card "${card.id}" is queued: it goes right after your reply.${must} Write your reply now as you would without a card; don't describe the card, and never reply NO_REPLY.${await stillOpen(ctx, target.key, given.made, card.id).catch(() => "")}`,
               { ok: true, queued: true, cardId: card.id },
             );
           });
@@ -453,7 +472,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               : "");
           const both = text === null ? "" : "the text and ";
           const done = text === null ? "" : " Both are in the chat: don't repeat the text in your reply.";
-          return result(`Sent ${both}card "${card.id}".${done}${caveat}`, {
+          return result(`Sent ${both}card "${card.id}".${done}${caveat}${await stillOpen(ctx, target.key, given.made, card.id).catch(() => "")}`, {
             ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session), ...(text === null ? {} : { textGuid }),
           });
         });
@@ -509,10 +528,6 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
           const here = currentChat(ctx);
           const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
-          if (closing?.void) {
-            await store.register(card.id, storable({ ...prior, voided: true }));
-            return result(`Card "${card.id}" is void: nothing was sent, and a tap on it now approves nothing.`, { ok: true, cardId: card.id, voided: true });
-          }
           let base: Record<string, unknown> | undefined; // what an outcome closes
           if (closing && prior.status === "sent") {
             if (!prior.card) {
@@ -547,6 +562,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // Fail closed: a missing agent id on either side matches only another missing one.
           if ((prior.agentId ?? null) !== (ctx.agentId ?? null)) {
             return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
+          }
+          if (closing?.void) {
+            await store.register(card.id, storable({ ...prior, voided: true }));
+            return result(`Card "${card.id}" is void: nothing was sent, and a tap on it now approves nothing.`, { ok: true, cardId: card.id, voided: true });
           }
           if (!prior.session || !prior.guid) return fail(`Card "${card.id}" can't be updated in place: imsg didn't return its session.`);
           // A template whose text must name something (an approval's code) can't

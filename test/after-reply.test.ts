@@ -87,7 +87,7 @@ function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
   };
   const reply = (run: string, text: string) => outbox.replyPayload({ kind: "final", payload: { text }, sessionKey: SESSION, runId: run }, {});
   const delivered = (content: string, success = true, session = SESSION) => outbox.messageSent({ success, content, sessionKey: session }, {});
-  return { advance, store, claims, sent, cards, logs, outbox, call, start, reply, delivered, now: () => clock };
+  return { tools, advance, store, claims, sent, cards, logs, outbox, call, start, reply, delivered, now: () => clock };
 }
 
 beforeEach(() => resetAfterReply());
@@ -767,6 +767,33 @@ describe("closing a card with its outcome", () => {
     w.delivered("Still open: [K7QM].");
     await w.advance(AFTER_REPLY_MS);
     assert.deepEqual(w.sent, []);
+  });
+
+  test("only the agent that sent a card can void it", async () => {
+    const w = await open();
+    const d = await w.call("X", "clawcards_update", { id, void: true }, { ...woken, agentId: "other" });
+    assert.match(String(d.error), /another agent/);
+    assert.equal((await w.store.lookup(id))!.voided, undefined);
+  });
+
+  test("sending a pinned card names the others still open here, so a replaced one gets voided", async () => {
+    const w = await open();
+    const next = (code: string) => ({ template: "approval", vars: { ...vars, code } });
+    const text = async (run: string, code: string) => {
+      const callId = `t-${run}`;
+      w.outbox.beforeToolCall({ toolName: "clawcards_send", runId: run, toolCallId: callId }, { sessionKey: SESSION });
+      return (await w.tools().clawcards_send!.execute(callId, next(code))).content[0]!.text;
+    };
+    assert.match(await text("R2", "Q7DN"), /Still open here: approval-K7QM\. If this replaces it, void it/);
+    await w.call("WAKE", "clawcards_update", { id, void: true }, woken);
+    assert.doesNotMatch(await text("R3", "R4XH"), /Still open/, "not voided ones, nor ones not sent yet");
+    resetAfterReply();
+    const v = await open();
+    const row = (await v.store.lookup(id))!;
+    await v.store.register(id, { ...row, answered: { n: 0, actionId: "approve-K7QM" } });
+    await v.store.register("approval-OLD1", { ...row, cardId: "approval-OLD1", versions: [{ ...row.versions[0]!, exp: 1 }] });
+    v.outbox.beforeToolCall({ toolName: "clawcards_send", runId: "R9", toolCallId: "z" }, { sessionKey: SESSION });
+    assert.doesNotMatch((await v.tools().clawcards_send!.execute("z", next("Q7DN"))).content[0]!.text, /Still open/, "nor answered or expired ones");
   });
 
   test("an answer naming our own outcome is never counted, even if the content differs", async () => {
