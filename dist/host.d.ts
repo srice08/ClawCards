@@ -1,0 +1,172 @@
+/** src/plugins/logger-types.ts */
+export type PluginLogger = {
+    debug?: (message: string) => void;
+    info: (message: string) => void;
+    warn: (message: string) => void;
+    error: (message: string) => void;
+};
+/** src/utils/delivery-context.types.ts */
+export type DeliveryContext = {
+    channel?: string;
+    to?: string;
+    accountId?: string;
+    threadId?: string | number;
+};
+/** src/plugins/tool-types.ts (OpenClawPluginToolContext, the fields we read) */
+export type ToolContext = {
+    agentId?: string;
+    sessionKey?: string;
+    sessionId?: string;
+    messageChannel?: string;
+    deliveryContext?: DeliveryContext;
+    senderIsOwner?: boolean;
+};
+/** packages/agent-core/src/types.ts (AgentToolResult) */
+export type ToolResult<TDetails = unknown> = {
+    content: {
+        type: "text";
+        text: string;
+    }[];
+    details: TDetails;
+};
+/** src/agents/tools/common.ts (AnyAgentTool). `parameters` is plain JSON Schema. */
+export type AgentTool<TDetails = unknown> = {
+    name: string;
+    label: string;
+    description: string;
+    parameters: Record<string, unknown>;
+    execute: (toolCallId: string, params: unknown, signal?: AbortSignal) => Promise<ToolResult<TDetails>>;
+};
+/** src/plugins/tool-types.ts (OpenClawPluginToolFactory, version 1) */
+export type ToolFactory = (ctx: ToolContext) => AgentTool | AgentTool[] | null | undefined;
+/** src/plugin-state/plugin-state-store.types.ts (PluginStateKeyedStore<T, 2>, the methods we call) */
+export type KeyedStore<T> = {
+    register(key: string, value: T, opts?: {
+        ttlMs?: number;
+    }): Promise<void>;
+    registerIfAbsent(key: string, value: T, opts?: {
+        ttlMs?: number;
+    }): Promise<boolean>;
+    lookup(key: string): Promise<T | undefined>;
+    delete(key: string): Promise<boolean>;
+    entries(): Promise<{
+        key: string;
+        value: T;
+    }[]>;
+};
+/** src/plugins/runtime/runtime-session-events.ts and session-event-contract.ts (what we pass and read) */
+export type SessionEvents = {
+    /** Starts a turn in the session. `accepted` is admission; `settled`, the turn's end. */
+    enqueueSessionEvent: (text: string, options: {
+        agentId: string;
+        sessionKey: string;
+        deliveryContext?: DeliveryContext;
+        createIfMissing?: true;
+    }) => {
+        accepted: Promise<{
+            ok: true;
+        } | {
+            ok: false;
+            error: string;
+        }>;
+        settled: Promise<{
+            status: "completed" | "failed" | "cancelled";
+        }>;
+    };
+};
+/**
+ * How a plugin wakes an agent on older gateways (2026.10.4
+ * src/plugins/runtime/system-events.ts, src/infra/session-event-wake.ts).
+ */
+export type LegacyWake = {
+    /** False when it wasn't queued. */
+    enqueueSystemEvent: (text: string, options: {
+        agentId: string;
+        sessionKey: string;
+        contextKey?: string;
+        deliveryContext?: DeliveryContext;
+    }) => boolean;
+    requestHeartbeat: (options: {
+        source: "hook";
+        intent: "immediate";
+        reason: string;
+        agentId: string;
+        sessionKey: string;
+        heartbeat: {
+            target: string;
+        };
+    }) => void;
+};
+export type OpenKeyedStore = <T>(options: {
+    namespace: string;
+    maxEntries: number;
+    defaultTtlMs?: number;
+}) => KeyedStore<T>;
+/** src/plugins/plugin-registration.types.ts (OpenClawPluginService) */
+export type PluginService = {
+    id: string;
+    start: () => void | Promise<void>;
+    stop?: () => void | Promise<void>;
+};
+/** src/plugins/types.ts (OpenClawPluginApi, the members we use) */
+export type PluginApi = {
+    id: string;
+    pluginConfig?: Record<string, unknown>;
+    logger: PluginLogger;
+    registerTool: (tool: AgentTool | ToolFactory, opts?: {
+        name?: string;
+        names?: string[];
+    }) => void;
+    registerService: (service: PluginService) => void;
+    /** src/plugins/hook-types.ts (PluginHookHandlerMap, the hooks we use) */
+    on: {
+        /** handled ends the message before the model sees it. */
+        (hook: "before_dispatch", handler: (event: {
+            messageId?: string;
+            content: string;
+            channel?: string;
+        }) => Promise<{
+            handled: true;
+        } | undefined>): void;
+        /** Awaited before the tool runs; undefined lets it run unchanged. */
+        (hook: "before_tool_call", handler: (event: {
+            toolName?: string;
+            runId?: string;
+            toolCallId?: string;
+        }, ctx: {
+            runId?: string;
+            toolCallId?: string;
+        }) => undefined): void;
+        /** undefined leaves the payload unchanged. */
+        (hook: "reply_payload_sending", handler: (event: {
+            payload?: {
+                text?: string;
+            };
+            kind?: string;
+            sessionKey?: string;
+            runId?: string;
+        }, ctx: {
+            sessionKey?: string;
+            runId?: string;
+        }) => undefined): void;
+        /** Observation only. */
+        (hook: "message_sent", handler: (event: {
+            success?: boolean;
+            content?: string;
+            sessionKey?: string;
+            runId?: string;
+        }, ctx: {
+            sessionKey?: string;
+            runId?: string;
+        }) => void): void;
+    };
+    runtime: {
+        /** The first from about 2026.11; the others before it (see legacy.ts). */
+        system: Partial<SessionEvents> & Partial<LegacyWake>;
+        state: {
+            openKeyedStoreV2?: OpenKeyedStore;
+            /** The same methods, under the name used before V2. */
+            openKeyedStore?: OpenKeyedStore;
+        };
+    };
+};
