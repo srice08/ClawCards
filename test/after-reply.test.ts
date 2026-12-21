@@ -9,6 +9,8 @@ import { beforeEach, describe, test } from "node:test";
 import { AFTER_REPLY_MS, ARM_WINDOW_MS, claimKey, createOutbox, QUEUE_TTL_MS, resetAfterReply, type Timers } from "../src/after-reply.ts";
 import { parseConfig, type Config } from "../src/config.ts";
 import type { AgentTool, ToolContext } from "../src/host.ts";
+import { fingerprint, judge } from "../src/answers.ts";
+import { decodeCardUrl } from "../src/card.ts";
 import { ImsgError } from "../src/imsg.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
 import { createToolFactory } from "../src/tools.ts";
@@ -48,12 +50,14 @@ function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
   const store = memoryStore<SentCard>();
   const claims = memoryStore<{ outcome: "sent" | "expired" }>();
   const sent: { kind: "card" | "update"; summary: string }[] = [];
+  const cards: Record<string, any>[] = [];
   let n = 0;
   const imsg = {
     async sendText() { return { guid: "T" }; },
-    async sendBalloon(r: { summary: string; replaceGuid?: string }) {
+    async sendBalloon(r: { summary: string; url: string; replaceGuid?: string }) {
       if (opts.failBalloon) throw new ImsgError("imsg failed", { uncertain: opts.failBalloon === "uncertain" });
       sent.push({ kind: r.replaceGuid ? "update" : "card", summary: r.summary });
+      if (r.url.length > 5) cards.push(decodeCardUrl(r.url)!);
       n += 1;
       return { guid: `G${n}`, session: "S" };
     },
@@ -83,7 +87,7 @@ function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
   };
   const reply = (run: string, text: string) => outbox.replyPayload({ kind: "final", payload: { text }, sessionKey: SESSION, runId: run }, {});
   const delivered = (content: string, success = true, session = SESSION) => outbox.messageSent({ success, content, sessionKey: session }, {});
-  return { advance, store, claims, sent, logs, outbox, call, start, reply, delivered, now: () => clock };
+  return { advance, store, claims, sent, cards, logs, outbox, call, start, reply, delivered, now: () => clock };
 }
 
 beforeEach(() => resetAfterReply());
@@ -606,6 +610,133 @@ describe("updates after the reply (D3e, D3f)", () => {
     await w.call("R1", "clawcards_send", { template: "approval", vars });
     const d = await w.call("R1", "clawcards_update", { template: "approval", vars });
     assert.match(String(d.error), /hasn't gone yet/);
+  });
+});
+
+describe("closing a card with its outcome", () => {
+  const { requesterSenderId: _, ...woken } = here;
+  async function open() {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "Proposal [K7QM].");
+    w.delivered("Proposal [K7QM].");
+    await w.advance(AFTER_REPLY_MS);
+    w.sent.length = 0;
+    return w;
+  }
+  const id = "approval-K7QM";
+
+  test("keeps the card as it was, with the outcome where the buttons were", async () => {
+    const w = await open();
+    const before = w.cards[0]!;
+    const d = await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Approved" } }, woken);
+    assert.equal(d.ok, true, String(d.error));
+    const after = w.cards.at(-1)!;
+    assert.deepEqual(after.body, before.body);
+    assert.equal(after.summary, before.summary);
+    assert.deepEqual(after.actions.slice(0, -1), before.actions);
+    const shown = after.actions.at(-1);
+    assert.equal(shown.label, "Approved");
+    assert.equal(after.result.actionId, shown.id, "the app draws an answered card's action in place of its buttons");
+    assert.equal(after.exp, undefined);
+    assert.deepEqual((await w.store.lookup(id))!.versions.at(-1)!.offers, [], "nothing left to tap");
+  });
+
+  test("a bad outcome is drawn as one, and a later outcome starts from the card as sent", async () => {
+    const w = await open();
+    await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Approved" } }, woken);
+    const d = await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Failed", tone: "bad" } }, woken);
+    assert.equal(d.ok, true, String(d.error));
+    const shown = w.cards.at(-1)!.actions;
+    assert.deepEqual(shown.map((a: { label: string }) => a.label), ["Approve", "Decline", "Failed"]);
+    assert.equal(shown.at(-1).destructive, true);
+  });
+
+  test("answering a message, it waits for the reply like any closing update", async () => {
+    const w = await open();
+    assert.equal((await w.call("R2", "clawcards_update", { id, outcome: { label: "Declined", tone: "bad" } })).queued, true);
+    assert.deepEqual(w.sent, []);
+    w.reply("R2", "OK, nothing changed.");
+    w.delivered("OK, nothing changed.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(w.cards.at(-1)!.actions.at(-1).label, "Declined");
+  });
+
+  test("our own closed card, read back from a chat with oneself, is never an answer", async () => {
+    const w = await open();
+    await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Approved" } }, woken);
+    const row = (await w.store.lookup(id))!;
+    const card = w.cards.at(-1)!;
+    assert.equal(row.versions.at(-1)!.print, fingerprint(card));
+    const v = judge({ card, empty: false, self: false, chatGuid: "iMessage;-;+15550000001", chatRowid: 1, answersGuid: row.guid, fromMe: true, ownHandle: "+15550000001", sender: "", sentAt: 0 } as never, row, []);
+    assert.equal(v.kind, "ignore");
+  });
+
+  const rows = () => ({
+    v: 2, minRenderer: 2, id: "slot", summary: "Plumber: two times",
+    body: [{ type: "header", title: "Plumber" }, { type: "row", title: "Thu 9–11", action: "thu" }, { type: "row", title: "Fri 1–3", action: "fri" }],
+    actions: [{ id: "thu", label: "Thursday", kind: "choice" }, { id: "fri", label: "Friday", kind: "choice" }],
+  });
+  const sendRows = async (w: ReturnType<typeof world>) => {
+    await w.call("WAKE", "clawcards_send", { card: rows() }, woken);
+    w.sent.length = 0;
+  };
+
+  test("the row they tapped stays the one the app ticks", async () => {
+    const w = world();
+    await sendRows(w);
+    const row = (await w.store.lookup("slot"))!;
+    await w.store.register("slot", { ...row, answered: { n: 0, actionId: "fri" } });
+    await w.call("WAKE", "clawcards_update", { id: "slot", outcome: { label: "Fri 1–3 booked" } }, woken);
+    const c = w.cards.at(-1)!;
+    assert.equal(c.result.actionId, "fri");
+    assert.deepEqual(c.actions.map((a: { label: string }) => a.label), ["Thursday", "Fri 1–3 booked"]);
+    assert.deepEqual((await w.store.lookup("slot"))!.versions.at(-1)!.offers, []);
+  });
+
+  test("a card they filled in is closed with a whole card, so their picks still show", async () => {
+    const w = world();
+    await w.call("WAKE", "clawcards_send", { card: exampleCard() }, woken);
+    const d = await w.call("WAKE", "clawcards_update", { id: "dinner-pick", outcome: { label: "Booked" } }, woken);
+    assert.match(String(d.error), /filled in.*whole `card`/);
+  });
+
+  test("closing starts from the card with its buttons, not from an earlier closing card", async () => {
+    const w = await open();
+    await w.call("WAKE", "clawcards_update", { card: fillClosed(vars) }, woken);
+    await w.call("WAKE", "clawcards_update", { id, outcome: { label: "Failed", tone: "bad" } }, woken);
+    assert.deepEqual(w.cards.at(-1)!.body, w.cards[0]!.body);
+  });
+
+  test("closing after an update queued in the same turn keeps that update's content", async () => {
+    const w = world();
+    await sendRows(w);
+    const later = rows();
+    later.body[2]!.title = "Fri 2–4";
+    assert.equal((await w.call("R2", "clawcards_update", { card: later })).queued, true);
+    assert.equal((await w.call("R2", "clawcards_update", { id: "slot", outcome: { label: "Booked" } })).queued, true);
+    w.reply("R2", "Moved and booked.");
+    w.delivered("Moved and booked.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(w.sent.length, 1);
+    assert.equal(w.cards.at(-1)!.body[2].title, "Fri 2–4");
+    assert.equal(w.cards.at(-1)!.actions.at(-1).label, "Booked");
+  });
+
+  test("says what's wrong with a bad request, and changes nothing", async () => {
+    const w = await open();
+    const bad = async (p: unknown) => String((await w.call("WAKE", "clawcards_update", p, woken)).error);
+    assert.match(await bad({ id }), /`outcome`/);
+    assert.match(await bad({ outcome: { label: "Approved" } }), /`id`/);
+    assert.match(await bad({ id, outcome: { label: "x".repeat(25) } }), /label.*24/);
+    assert.match(await bad({ id, outcome: { label: "Ok", tone: "purple" } }), /tone/);
+    assert.match(await bad({ id, outcome: { label: "Ok" }, card: exampleCard() }), /either/i);
+    assert.match(await bad({ id: "nope", outcome: { label: "Ok" } }), /No sent card/);
+    const row = (await w.store.lookup(id))!;
+    const { card: _c, ...old } = row as SentCard & { card?: unknown };
+    await w.store.register(id, old as SentCard);
+    assert.match(await bad({ id, outcome: { label: "Ok" } }), /sent before.*`card`/);
+    assert.deepEqual(w.sent, []);
   });
 });
 

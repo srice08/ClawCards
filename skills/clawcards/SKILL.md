@@ -73,8 +73,12 @@ nothing in a card that you wouldn't put in a text to that chat.
     "from": <sender>, "in": "group chat"?, "at": <time>}
    ```
 
-5. **Act on it**, then **close the card** with `clawcards_update`: the same `id`
-   and `summary`, `"actions": []`, and a header badge with the outcome. If the
+5. **Act on it**, then **close the card** with `clawcards_update`: its `id` and
+   an `outcome`, such as `{"label": "Approved"}`. The card stays as it was, with
+   that status where its buttons were. Say what really happened (Approved,
+   Declined, Kept, Failed), naming their pick if there were several ("Fri 1–3
+   booked", at most 24 characters), with `"tone": "bad"` if it was declined,
+   deleted or failed. If the
    send or the answer said the card **can't be updated**, reply in a message
    instead. When you're answering a message, an update to a card with buttons also
    goes right after your reply (live status with none shows at once), and Messages shows it at the bottom: an unchanged update brings
@@ -266,8 +270,11 @@ action to stop it. Update in place as it moves; keep the `id` and `summary`.
 }
 ```
 
-**Close a card** after an answer or when it's done: the same `id` and
-`summary`, no actions, and the outcome as a badge.
+**Close a card** with its `id` and an `outcome` (see The loop): it keeps its
+design. Send a whole card instead when the old content would now be wrong or
+missing something: a card with a "Running" badge, a ring or a timeline, one with
+inputs they filled in, or a new time or total. Keep the same `id` and `summary`,
+with no actions and the outcome as a badge.
 
 ```json
 {

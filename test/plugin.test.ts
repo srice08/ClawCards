@@ -346,7 +346,7 @@ describe("clawcards_send", () => {
         cardId: card.id, status: "sent", chat: "+1 (555) 000-0001", chatKey: "dm:+15550000001", guid: "GUID-1",
         session: "SESSION-1", summary: card.summary, agentId: "main", sessionKey: "agent:main:imessage:dm",
         deliveryContext: { channel: "imessage", to: "+1 (555) 000-0001" },
-        versions: 1, nextVersion: 1, sentAt: 0, updatedAt: 0, updates: 0,
+        versions: 1, nextVersion: 1, sentAt: 0, updatedAt: 0, updates: 0, card,
       },
     );
   });

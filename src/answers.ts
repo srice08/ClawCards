@@ -229,7 +229,7 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
       ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
       : []),
     record.session
-      ? `Act on it, then show the outcome by updating card "${record.cardId}" with clawcards_update (buttons removed, a badge with the result).`
+      ? `Act on it, then show the outcome on the card: clawcards_update with id "${record.cardId}" and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.`
       : "Act on it, then reply in a message: this card can't be updated.",
   ].join("\n");
 }

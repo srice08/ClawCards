@@ -52,6 +52,10 @@ export type SentCard = {
   sentAt: number;
   updatedAt: number;
   updates: number;
+  /** The card as last sent with its buttons: what closing it with an outcome starts from. */
+  card?: Record<string, unknown>;
+  /** The action last counted as an answer, and the version it was on. */
+  answered?: { n: number; actionId: string };
 };
 
 /**

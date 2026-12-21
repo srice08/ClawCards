@@ -7,7 +7,8 @@
 import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
 import type { KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
-import { current, isStoreKey, type SentCard } from "./store.ts";
+import { withCardLock } from "./locks.ts";
+import { current, isStoreKey, storable, type SentCard } from "./store.ts";
 
 /** How long a row may wait for its other half; longer while its card is being sent. */
 export const HOLD_MS = 60_000;
@@ -184,10 +185,24 @@ export function createWatcher(deps: WatcherDeps) {
     if (await deps.deliveries.registerIfAbsent(claim, delivery)) {
       logger.info(`clawcards: card ${record!.cardId} was answered (row ${row.rowid})`);
       pending.set(claim, { claim, delivery, repeat: false, dueAt: 0, busy: false });
+      // Not awaited: a slow update to the card mustn't hold up reading taps.
+      if (!answer.uncertain) void remember(record!.cardId, { n: answer.version, actionId: answer.action.id });
     } else if ((await deps.deliveries.lookup(claim))?.tapGuid !== row.guid) {
       logger.info(`clawcards: ignored an answer (row ${row.rowid}): card ${record!.cardId} was already answered`);
     }
     return true;
+  }
+
+  /** So a card closed later can still show which row was tapped. Not worth failing an answer over. */
+  async function remember(cardId: string, answered: { n: number; actionId: string }): Promise<void> {
+    try {
+      await withCardLock(cardId, async () => {
+        const card = await deps.cards.lookup(cardId);
+        if (card) await deps.cards.register(cardId, storable({ ...card, answered }));
+      });
+    } catch (e) {
+      logger.warn(`clawcards: couldn't note the answer on card ${cardId}: ${message(e)}`);
+    }
   }
 
   async function read(): Promise<void> {

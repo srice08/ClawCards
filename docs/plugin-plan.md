@@ -322,6 +322,19 @@ card whose lead text named its code is marked like one that followed a reply. Ou
 the gateway (`registrationMode` other than `full`, e.g. listing CLI commands)
 only the tools are declared and the runtime isn't read.
 
+**4d. Closing a card keeps its design (0.1.0-beta.8)** — the app already draws
+an answered card whole, with the answer in place of its buttons, and then the
+agent's closing update replaced it with a bare title and badge. Now
+`clawcards_update` takes an `id` and an `outcome` (`label`, `tone`), and the
+plugin closes the card it sent: the same content, plus an action with that
+label and a `result` naming it, so the app draws "Approved" where the buttons
+were. No format or app change. The record keeps the card last sent with buttons
+(real values, never shown to the agent) so a later outcome starts from it. The
+closed version offers nothing, so its own row, read back in a chat with oneself,
+is never an answer. A row they tapped stays ticked (the watcher notes the
+action). The app doesn't redraw entered values, so a card with inputs is refused
+and closed with a whole card instead, as is one sent before this.
+
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
 - Tag; README install section:
