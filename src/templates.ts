@@ -11,11 +11,16 @@ import { basename } from "node:path";
 import { CardError, cardErrors, cardUrl } from "./card.ts";
 import type { KeyedStore } from "./host.ts";
 
-export type FieldSpec = { name: string; maxLength?: number; pattern?: string };
+export type FieldSpec = {
+  name: string;
+  maxLength?: number;
+  pattern?: string;
+  /** What belongs here: shown with the template, and in the error when the text is too long. */
+  description?: string;
+};
 export type VarSpec = FieldSpec & {
   type: "text" | "list";
   required?: boolean;
-  description?: string;
   /** A text var's example is a string; a list's, an array of items. */
   example: unknown;
   /** list only: the most items. */
@@ -66,6 +71,7 @@ function fieldErrors(f: unknown, where: string, allowed: Set<string>, pinned: bo
   for (const k of keys(f)) if (!allowed.has(k)) errors.push(`${where} has unknown key "${k}"`);
   if (typeof f.name !== "string" || !VAR.test(f.name)) errors.push(`${where}.name must be a name like "summary" (letters, digits, _)`);
   if (f.maxLength !== undefined && !(Number.isInteger(f.maxLength) && (f.maxLength as number) > 0)) errors.push(`${where}.maxLength must be a positive whole number`);
+  if (f.description !== undefined && typeof f.description !== "string") errors.push(`${where}.description must be a string`);
   if (f.pattern !== undefined) {
     // A pattern runs on the gateway's thread: only the operator's own, reviewed
     // templates may have one, so an agent can't save a regex that hangs it.
@@ -82,8 +88,8 @@ function fieldErrors(f: unknown, where: string, allowed: Set<string>, pinned: bo
   return errors;
 }
 
-const FIELD_KEYS = new Set(["name", "maxLength", "pattern"]);
-const VAR_KEYS = new Set([...FIELD_KEYS, "type", "required", "description", "example", "max", "fields"]);
+const FIELD_KEYS = new Set(["name", "maxLength", "pattern", "description"]);
+const VAR_KEYS = new Set([...FIELD_KEYS, "type", "required", "example", "max", "fields"]);
 const TEMPLATE_KEYS = new Set(["name", "description", "vars", "ttlMinutes", "text", "card"]);
 const TEXT_KEYS = new Set(["required", "includes"]);
 const MAX_INCLUDES = 200;
@@ -140,7 +146,6 @@ export function templateErrors(t: unknown, { pinned = false } = {}): string[] {
     }
     if (v.type !== "text" && v.type !== "list") errors.push(`${where}.type must be "text" or "list"`);
     if (v.required !== undefined && typeof v.required !== "boolean") errors.push(`${where}.required must be true or false`);
-    if (v.description !== undefined && typeof v.description !== "string") errors.push(`${where}.description must be a string`);
     if (!("example" in v)) errors.push(`${where} needs an example, used to check the template`);
     if (v.type === "list") {
       if (v.maxLength !== undefined || v.pattern !== undefined) errors.push(`${where}: put maxLength and pattern on a list's fields`);
@@ -226,7 +231,8 @@ function cleanText(raw: unknown, spec: FieldSpec, where: string): { ok: true; te
   const text = raw.normalize("NFKC");
   if (UNSEEN.test(text)) return { ok: false, error: `${where} has a line break, control or invisible character` };
   if (spec.maxLength !== undefined && chars(text) > spec.maxLength) {
-    return { ok: false, error: `${where} is ${chars(text)} characters; at most ${spec.maxLength}` };
+    const hint = spec.description ? `. It's for: ${spec.description}` : "";
+    return { ok: false, error: `${where} is ${chars(text)} characters; at most ${spec.maxLength}${hint}` };
   }
   if (spec.pattern !== undefined && !fullMatch(spec.pattern).test(text)) {
     return { ok: false, error: `${where} doesn't have the form this template needs` };

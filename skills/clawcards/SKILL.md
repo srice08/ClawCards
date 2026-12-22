@@ -109,7 +109,9 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   `{{item.<field>}}` inside. That's all: no conditions.
 - **Vars.** Each has a `name`, a `type` (`text` or `list`, with its `fields`),
   an `example`, and optionally `required` (a required list needs at least one
-  item), `description`, `maxLength` and, for a list, `max` items. Saving fills the template twice, with every example and
+  item), `description`, `maxLength` and, for a list, `max` items. A list's
+  fields take `maxLength` and `description` too; text over the limit is refused
+  with its description, so say there what belongs. Saving fills the template twice, with every example and
   with only the required ones, and checks both cards: make the `id` slot
   required. A var's text is only text: it can't add slots or nodes.
 - **`ttlMinutes`** makes each filled card expire that long after it's sent.
@@ -410,8 +412,13 @@ The tools can't measure a card's height, so stay well inside the bubble:
 - **The answered card must fit too.** Once tapped, the card shows the answer
   where the buttons were, and that can be taller than the buttons: a card
   with tappable rows grows by about 45 pt.
+- **The card says what will happen; your reply says why.** Reasons, caveats and
+  alternatives ("there's no red, crimson is closest") go in the reply. A card
+  line is the fact alone: "Color", "Yellow → crimson".
 - **Short text.** Titles and subtitles of a few words, badge labels of one word,
-  action labels of one or two.
+  action labels of one or two. A `kv` line wraps at about 30 characters, label
+  and value together, and sooner on a phone set to larger text. Don't repeat the
+  title in a line's label: name what changes.
 - A card taller than the bubble fades its body and can't be answered in the
   thread: its answer buttons give way to **Open to answer**, and your owner
   answers in the full view, which shows `expanded` if the card has one (so

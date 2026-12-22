@@ -118,6 +118,22 @@ describe("filling", () => {
     assert.match(errorsOf(fill("K7QM")), /vars must be an object/);
   });
 
+  test("text that's too long says what belongs there, from the field's own description", () => {
+    const t = approval();
+    const list = t.vars.find((v) => v.name === "changes")!;
+    list.fields![1]!.description = "Old → new, nothing else; the reason goes in your reply";
+    t.vars.find((v) => v.name === "summary")!.description = "What changes, in a few words";
+    assert.deepEqual(templateErrors(t, { pinned: true }), []);
+    const vars = { code: "K7QM", summary: "x".repeat(41), changes: [{ what: "Color", change: "y".repeat(41) }] };
+    const r = fillTemplate(t, vars, 0);
+    assert.equal(r.ok, false);
+    if (r.ok) return;
+    assert.match(r.errors.join("\n"), /change is 41 characters; at most 40\. It's for: Old → new, nothing else; the reason goes in your reply/);
+    assert.match(r.errors.join("\n"), /"summary" is 41 characters; at most 40\. It's for: What changes, in a few words/);
+    (list.fields![1] as { description: unknown }).description = 7;
+    assert.match(templateErrors(t, { pinned: true }).join("\n"), /description must be a string/);
+  });
+
   test("list items need exactly the declared string fields, and at most max of them", () => {
     assert.match(errorsOf(fill({ ...good, changes: [{ what: "SY 101" }] })), /must have exactly the fields what, change/);
     assert.match(errorsOf(fill({ ...good, changes: [{ what: "SY 101", change: "x", node: {} }] })), /exactly the fields/);
