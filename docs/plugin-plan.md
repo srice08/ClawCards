@@ -338,6 +338,17 @@ marks a card on record without sending anything, for one a newer card replaced:
 its taps still arrive, but without `pinned` and `followedReply` and saying what
 they asked was replaced, so an approval can't rest on the agent remembering.
 
+**4e. A tap's answer is the closed card** — after a tap, the agent closed the
+card and then texted the same thing. Now the event says to end the turn with
+`NO_REPLY` once the outcome is on the card, and to write a message only when it
+adds something: a failure, a partial or different result, a card that couldn't
+be updated, a question. A tap on a void, uncertain or earlier version always
+gets a message, so its event doesn't say this. If they typed something before
+the tap woke the agent, both share a turn that needs a reply and the update is
+queued for it, so the event says to reply then. OpenClaw 2026.10.4 allows it:
+the wake (`legacy.ts`) runs as a heartbeat, whose reply is optional, unlike a
+turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
+
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
 - Tag; README install section:
