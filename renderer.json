@@ -1,7 +1,7 @@
 {
   "rendererVersion": 2,
   "bubble": {
-    "widths": [268.67, 280.67, 370.5],
+    "widths": [268.67, 272.67, 280.67, 370.5, 382.67],
     "maxHeight": 300
   },
   "threadActionLimit": 3,
