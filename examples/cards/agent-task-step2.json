@@ -31,7 +31,8 @@
    "id": "stop",
    "label": "Stop",
    "kind": "confirm",
-   "destructive": true
+   "destructive": true,
+   "consequence": "Ends the research before prices are compared. Notes so far are kept."
   }
  ],
  "tint": "#8E5CF7",

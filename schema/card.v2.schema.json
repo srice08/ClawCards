@@ -474,6 +474,11 @@
     "destructive": {
      "type": "boolean"
     },
+    "consequence": {
+     "type": "string",
+     "minLength": 1,
+     "description": "For a destructive action: what happens if it's confirmed. Shown when the app asks a second time; without it, the summary is."
+    },
     "value": {
      "type": "string"
     },

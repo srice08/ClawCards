@@ -254,6 +254,12 @@ describe("the same verdict as cardlib.py", () => {
     yield { ...clone(), result: { actionId: "x" } };
     yield { ...clone(), actions: [{ id: "a", label: "A", kind: "confirm" }, { id: "a", label: "B", kind: "confirm" }] };
     yield { ...clone(), actions: [{ id: "e", label: "More", kind: "expand" }], expanded: [] };
+    for (const destructive of [true, false, undefined]) {
+      for (const kind of ["confirm", "choice", "submit", "local", "expand"]) {
+        yield { ...clone(), actions: [{ id: "a", label: "A", kind, consequence: "Ends it.", ...(destructive === undefined ? {} : { destructive }) }] };
+      }
+    }
+    yield { ...clone(), actions: [{ id: "a", label: "A", kind: "confirm", destructive: true, consequence: "" }] };
     yield { ...clone(), body: [{ type: "row", title: "t", action: "nope" }] };
     yield { ...clone(), body: [{ type: "text", text: "héllo wörld · 🦞 \u007f" }] };
     yield [];

@@ -142,7 +142,7 @@ class CheckSkillTests(unittest.TestCase):
 
     def test_card_and_action_fields_fail(self):
         self.broken("`expanded?`, `actions`, `result?`", "`expanded?`, `actions`", "card: field `result` is in the schema")
-        self.broken("`destructive?`, `value?`, `url?`, `icon?`", "`destructive?`, `value?`, `url?`",
+        self.broken("`consequence?`, `value?`, `url?`, `icon?`", "`consequence?`, `value?`, `url?`",
                     "action: field `icon` is in the schema")
 
     def test_enum_drift_fails(self):
@@ -247,6 +247,11 @@ class RuleTests(unittest.TestCase):
     def test_good_card_has_no_rule_errors(self):
         self.assertEqual(cardlib.rule_errors(self.card(body=[{"type": "row", "title": "x", "action": "ok"}])), [])
 
+    def test_a_destructive_action_may_say_its_consequence(self):
+        for kind in ("confirm", "choice", "submit"):
+            cardlib.card_url(self.card(actions=[{"id": "x", "label": "Stop", "kind": kind, "destructive": True,
+                                                 "consequence": "Ends it."}]))
+
     def test_rules(self):
         cases = [
             (self.card(body=[{"type": "row", "title": "x", "action": "nope"}]), "row names action 'nope'"),
@@ -256,6 +261,11 @@ class RuleTests(unittest.TestCase):
             (self.card(actions=[{"id": "x", "label": "More", "kind": "expand"}]), "needs an 'expanded' view"),
             (self.card(actions=[{"id": "x", "label": "Go", "kind": "local", "url": "javascript:alert(1)"}]),
              "local action needs a url"),
+            (self.card(actions=[{"id": "x", "label": "Stop", "kind": "confirm", "consequence": "Ends it."}]),
+             "'consequence' shows only on a destructive"),
+            (self.card(actions=[{"id": "x", "label": "Go", "kind": "local", "url": "https://example.com", "destructive": True,
+                                 "consequence": "Ends it."}]),
+             "'consequence' shows only on a destructive"),
             (self.card(result={"actionId": "ok", "renderer": 2, "at": 1}), "'result' is set by the phone"),
         ]
         for card, fragment in cases:
