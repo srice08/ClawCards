@@ -210,6 +210,15 @@ export type Delivery = {
 };
 
 /**
+ * The closed card is the answer to a tap: a text saying the same is a second
+ * message. A turn a tap starts may end without a reply; one a message starts
+ * may not (after-reply.ts).
+ */
+export const QUIET_NOTE =
+  "If that update succeeds and the card now says all there is to say, end this turn with exactly NO_REPLY and no other text: a message would only say it again. " +
+  "Do write a message if anything failed, was only partly done or came out different from what the card said, if the card couldn't be updated, or if they need to know or answer something it doesn't show.";
+
+/**
  * What the agent is told. It may arrive hours later or in a fresh session,
  * so it stands alone. What the person typed stays inside a JSON string.
  */
@@ -226,6 +235,7 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
     ...(answer.group ? { in: "group chat" } : {}),
     at: new Date(sentAt * 1000).toISOString(),
   };
+  const plain = !answer.voided && !answer.uncertain && !answer.superseded;
   return [
     `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
     JSON.stringify(facts, null, 1),
@@ -238,7 +248,7 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
       ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
       : []),
     record.session
-      ? `Act on it, then show the outcome on the card: clawcards_update with id "${record.cardId}" and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.`
+      ? `Act on it, then show the outcome on the card: clawcards_update with id "${record.cardId}" and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.${plain ? ` ${QUIET_NOTE}` : ""}`
       : "Act on it, then reply in a message: this card can't be updated.",
   ].join("\n");
 }

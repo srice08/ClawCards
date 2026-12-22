@@ -468,6 +468,7 @@ describe("watcher", () => {
     assert.equal(s.events.length, 1);
     assert.equal((await s.stores.cards.lookup("dinner"))!.status, "sending", "the record is left to the send");
     assert.match(s.events[0]!.text, /this card can't be updated/);
+    assert.doesNotMatch(s.events[0]!.text, /NO_REPLY/, "a message is the only answer it can get");
   });
 
   test("a service restart in the same gateway doesn't deliver twice", async () => {
@@ -573,6 +574,31 @@ describe("watcher", () => {
     assert.match(s.events[0]!.text, /not certain which version/);
     const facts = factsOf(s.events[0]!);
     assert.ok(!("template" in facts) && !("pinned" in facts), JSON.stringify(facts));
+  });
+
+  test("the closed card is the answer: a plain tap may end silently, any other gets a message", async () => {
+    const quiet = /end this turn with exactly NO_REPLY/;
+    const edited = card({ summary: "Dinner on Friday? (edited)" });
+    const said = async (records: SentCard[]) => {
+      const s = setup(records);
+      await s.tick();
+      s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+      await s.tick();
+      assert.equal(s.events.length, 1);
+      return s.events[0]!.text;
+    };
+    const plain = await said([record()]);
+    assert.match(plain, quiet);
+    assert.match(plain, /Do write a message if anything failed/);
+    for (const [why, odd] of [
+      ["earlier version", record({ versions: [cardVersion(card(), 0), cardVersion(edited, 1)], nextVersion: 2 })],
+      ["not certain which version", record({ versions: [cardVersion(edited, 25)], nextVersion: 26 })],
+      ["replaced or withdrawn", record({ voided: true })],
+    ] as const) {
+      const text = await said([odd]);
+      assert.match(text, new RegExp(why));
+      assert.doesNotMatch(text, /NO_REPLY/, why);
+    }
   });
 
   test("remembers which action was tapped, for closing the card", async () => {
