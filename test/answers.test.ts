@@ -589,7 +589,10 @@ describe("watcher", () => {
     };
     const plain = await said([record()]);
     assert.match(plain, quiet);
-    assert.match(plain, /Do write a message if anything failed/);
+    assert.match(plain, /Do write a message if .*anything failed/);
+    // Their own message can share the turn: it needs a reply, and the queued update waits for one.
+    assert.match(plain, /If they sent no message in this turn, that update went at once/);
+    assert.match(plain, /Do write a message if they also sent one or the update is queued/);
     for (const [why, odd] of [
       ["earlier version", record({ versions: [cardVersion(card(), 0), cardVersion(edited, 1)], nextVersion: 2 })],
       ["not certain which version", record({ versions: [cardVersion(edited, 25)], nextVersion: 26 })],

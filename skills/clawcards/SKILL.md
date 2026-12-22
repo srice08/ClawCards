@@ -78,9 +78,10 @@ nothing in a card that you wouldn't put in a text to that chat.
    that status where its buttons were. Say what really happened (Approved,
    Declined, Kept, Failed), naming their pick if there were several ("Fri 1–3
    booked", at most 24 characters), with `"tone": "bad"` if it was declined,
-   deleted or failed. On the turn a tap started, that closed card is your whole
-   answer: once the update succeeds, end with exactly `NO_REPLY`, since a
-   message would only say it again. Do write one if anything failed, was only
+   deleted or failed. On a turn only a tap started, that closed card is your whole
+   answer: once the update has gone, end with exactly `NO_REPLY`, since a
+   message would only say it again. Do write one if they also sent a message
+   in that turn (the update is then queued for your reply), if anything failed, was only
    partly done or came out different from what the card said, or if they need
    to know or answer something it doesn't show. If the
    send or the answer said the card **can't be updated**, reply in a message

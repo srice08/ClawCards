@@ -212,11 +212,12 @@ export type Delivery = {
 /**
  * The closed card is the answer to a tap: a text saying the same is a second
  * message. A turn a tap starts may end without a reply; one a message starts
- * may not (after-reply.ts).
+ * may not (after-reply.ts), and a tap's event can land in one, if they typed
+ * something before it woke the agent. There the update is queued.
  */
 export const QUIET_NOTE =
-  "If that update succeeds and the card now says all there is to say, end this turn with exactly NO_REPLY and no other text: a message would only say it again. " +
-  "Do write a message if anything failed, was only partly done or came out different from what the card said, if the card couldn't be updated, or if they need to know or answer something it doesn't show.";
+  "If they sent no message in this turn, that update went at once and the card now says all there is to say, end this turn with exactly NO_REPLY and no other text: a message would only say it again. " +
+  "Do write a message if they also sent one or the update is queued to go after your reply, if anything failed, was only partly done or came out different from what the card said, if the card couldn't be updated, or if they need to know or answer something it doesn't show.";
 
 /**
  * What the agent is told. It may arrive hours later or in a fresh session,
