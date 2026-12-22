@@ -553,7 +553,9 @@ How the renderer draws them:
   change what a button does.
 - The first round-trip action that isn't destructive is the **primary**,
   drawn prominent. Put the one you expect first.
-- Destructive actions are red and ask a second time.
+- Destructive actions are red and ask a second time: the label as a
+  question ("Cancel print?") over the card's `summary`, so the summary
+  should name what the action affects.
 - At most three actions show in the thread bar; `expand` hides once the
   full view is open. Actions placed by a `row` or `button` (in either view)
   leave the thread's bar; the full view's bar keeps any it doesn't draw.
