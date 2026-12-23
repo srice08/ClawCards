@@ -44,7 +44,7 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 | `clawcards_template` | `api.registerTool` | List, show, save and delete card templates; the other tools take `template` + `vars` in place of `card` (phase 4b). |
 | Results watcher | `api.registerService` | Poll `chat.db` read-only for answer rows (the iMessage channel can't carry them; check 2), apply the trust rules, start a turn in the sending session with `enqueueSessionEvent` (check 3). |
 | `clawcards` skill | manifest `skills: ["./skills"]` | How a claw designs its own cards: card vs text, components, patterns per job, update in place, limits. See "The skill is the product surface". |
-| `openclaw clawcards …` | `api.registerCli` (later) | `doctor` (imsg has `send-balloon`, Full Disk Access, balloon id), `results --redact`. |
+| `openclaw clawcards doctor` | `api.registerCli` | Checks the config, imsg (version, bridge, `send-balloon`), that Messages' database can be read, and pinned templates; says how to fix each (`src/doctor.ts`). Sends nothing. `results --redact`: later. |
 
 **Trust model, enforced in code** (README "Trust model"): a result counts only
 if it answers a guid this plugin sent, comes from the chat that card was sent

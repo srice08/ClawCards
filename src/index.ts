@@ -13,6 +13,7 @@ import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
 import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
 import { createWatcher, storeNotice, type Notice } from "./watcher.ts";
 import { CLAIMS, createOutbox } from "./after-reply.ts";
+import { doctor, report } from "./doctor.ts";
 
 export const PLUGIN_ID = "clawcards";
 
@@ -88,6 +89,16 @@ const plugin = {
       }),
       { names: [...TOOL_NAMES] },
     );
+    const about = "Interactive iMessage cards";
+    api.registerCli?.(({ program, config }) => {
+      program.command(PLUGIN_ID).description(about)
+        .command("doctor").description("Check that this Mac can send cards and read the answers")
+        .action(async () => {
+          const checks = await doctor(config.plugins?.entries?.[PLUGIN_ID]?.config ?? api.pluginConfig);
+          console.log(report(checks));
+          if (checks.some((c) => !c.ok)) process.exitCode = 1;
+        });
+    }, { descriptors: [{ name: PLUGIN_ID, description: about, hasSubcommands: true }] });
     if (!full || !parsed.ok) return;
     const { config } = parsed;
 

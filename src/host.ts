@@ -96,6 +96,13 @@ export type PluginService = {
   stop?: () => void | Promise<void>;
 };
 
+/** Commander's Command, the members we use. */
+export type CliCommand = {
+  command: (name: string) => CliCommand;
+  description: (text: string) => CliCommand;
+  action: (run: () => void | Promise<void>) => CliCommand;
+};
+
 /** src/plugins/types.ts (OpenClawPluginApi, the members we use) */
 export type PluginApi = {
   id: string;
@@ -109,6 +116,11 @@ export type PluginApi = {
   logger: PluginLogger;
   registerTool: (tool: AgentTool | ToolFactory, opts?: { name?: string; names?: string[] }) => void;
   registerService: (service: PluginService) => void;
+  /** Adds commands to the `openclaw` CLI. The descriptors list them without running the registrar. */
+  registerCli?: (
+    registrar: (ctx: { program: CliCommand; config: { plugins?: { entries?: Record<string, { config?: Record<string, unknown> } | undefined> } } }) => void,
+    opts: { descriptors: { name: string; description: string; hasSubcommands: boolean }[] },
+  ) => void;
   /** src/plugins/hook-types.ts (PluginHookHandlerMap, the hooks we use) */
   on: {
     /** handled ends the message before the model sees it. */

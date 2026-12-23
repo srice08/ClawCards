@@ -16,6 +16,13 @@
       "clawcards_template"
     ]
   },
+  "cliCommands": [
+    {
+      "name": "clawcards",
+      "description": "Interactive iMessage cards",
+      "hasSubcommands": true
+    }
+  ],
   "skills": [
     "./skills"
   ],
