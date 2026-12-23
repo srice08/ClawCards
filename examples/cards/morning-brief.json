@@ -32,7 +32,7 @@
   },
   {
    "type": "callout",
-   "text": "Leave by 8:20 for the 9:00 dentist; traffic is heavy.",
+   "text": "Leave by 8:20 for the dentist.",
    "tone": "accent",
    "icon": "car.fill"
   }

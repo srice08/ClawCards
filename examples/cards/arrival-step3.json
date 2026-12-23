@@ -28,16 +28,12 @@
      "state": "upcoming"
     }
    ]
-  },
-  {
-   "type": "button",
-   "action": "ride"
   }
  ],
  "actions": [
   {
    "id": "ride",
-   "label": "Ride to hotel",
+   "label": "Get a ride",
    "kind": "local",
    "url": "https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff%5Blatitude%5D=38.7139&dropoff%5Blongitude%5D=-9.1394&dropoff%5Bnickname%5D=Casa%20Lumiar%20Hotel",
    "icon": "car.fill"
