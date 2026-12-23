@@ -4,13 +4,17 @@ Uses a fixture chat.db built in a temp dir, with the payload of a real card
 update row (synthetic PoC card), so no live Messages data is touched.
 """
 import base64
+import contextlib
 import glob
+import io
 import json
 import os
+import plistlib
 import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -27,7 +31,7 @@ def fixture_db(path, rows):
     con.executescript("""
         CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, is_from_me INT,
           associated_message_guid TEXT, associated_message_type INT, payload_data BLOB,
-          balloon_bundle_id TEXT, handle_id INT);
+          balloon_bundle_id TEXT, handle_id INT, date INT);
         CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
         CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT);
         CREATE TABLE chat_message_join (chat_id INT, message_id INT);
@@ -35,7 +39,8 @@ def fixture_db(path, rows):
         INSERT INTO chat VALUES (1, 'any;-;+15550000001'), (2, 'iMessage;+;chat123');
     """)
     for r in rows:
-        con.execute("INSERT INTO message VALUES (?,?,?,?,?,?,?,?)", r[:8])
+        date = r[9] if len(r) > 9 else 0
+        con.execute("INSERT INTO message VALUES (?,?,?,?,?,?,?,?,?)", (*r[:8], date))
         con.execute("INSERT INTO chat_message_join VALUES (?,?)", (r[8], r[0]))
     con.commit()
     con.close()
@@ -140,6 +145,63 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(owner["renderer"], 1)
         self.assertEqual(owner["answers_guid"], "ORIG-GUID")
         self.assertEqual(results[1]["answers_guid"], "ORIG-GUID", "p:0/ prefix stripped")
+
+    def test_a_malformed_message_does_not_stop_the_watcher(self):
+        def payload(url):
+            objects = ["$null", {"NS.keys": [plistlib.UID(2)], "NS.objects": [plistlib.UID(3)]}, "URL", url]
+            return plistlib.dumps({"$objects": objects, "$top": {"root": plistlib.UID(1)}}, fmt=plistlib.FMT_BINARY)
+        plain = lambda value: payload(cardlib.PLAIN + base64.b64encode(json.dumps(value).encode()).decode())
+        bad = [b"", b"not a plist", plistlib.dumps({"$objects": []}), plistlib.dumps([1]), payload("data:,!!!"), payload("data:,e30"),
+               payload(cardlib.DEFLATE + "AAAA"), payload("x" * (cardlib.MAX_DECODE_URL + 1)), plain([1]), plain("card"), plain({"id": "x"}),
+               plain({"result": "yes"}), plain({"result": [1]}), plain({"result": {"actionId": 7}}), None]
+        rows = [(i, f"BAD-{i}", 0, "ORIG", 2, p, BALLOON, 1, 1) for i, p in enumerate(bad, 1)]
+        good = plain({"id": "x", "result": {"actionId": "approve", "renderer": 2, "at": 1}})
+        # 2026-12-01T00:00:00Z, in Messages' nanoseconds since 2001
+        rows.append((99, "TAP", 0, "ORIG", 2, good, BALLOON, 1, 1, (1796083200 - 978307200) * 10**9))
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "chat.db")
+            fixture_db(db, rows)
+            results = list(cardlib.results_since(0, db=db))
+        self.assertEqual([(r["rowid"], r["action_id"], r["sent_at"]) for r in results], [(99, "approve", 1796083200)])
+
+    def run_loop(self, card, *results):
+        """What card_loop sends and prints, given what comes back."""
+        sent, out = [], io.StringIO()
+        def send(chat, c, replace_card_id=None):
+            cardlib.card_url(c)
+            sent.append((c, replace_card_id))
+            return {"messageGuid": "ORIG"}
+        base = {"answers_guid": "ORIG", "sender": "+15550000001", "chat": "any;-;+15550000001", "values": None}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "card.json")
+            with open(path, "w") as f:
+                json.dump(card, f)
+            with mock.patch.object(cardlib, "send_card", send), mock.patch.object(card_loop, "latest_rowid", lambda: 0), \
+                 mock.patch.object(cardlib, "results_since", lambda after: iter([{**base, "rowid": i, **r} for i, r in enumerate(results, 1)])), \
+                 mock.patch.object(sys, "argv", ["card_loop.py", "--chat", "iMessage;-;+15550000001", "--card", path]), \
+                 mock.patch.dict(os.environ, {"OWNER_HANDLES": "+15550000001"}), contextlib.redirect_stdout(out):
+                card_loop.main()
+        return sent, out.getvalue()
+
+    def test_loop_does_not_act_on_an_answer_sent_after_exp(self):
+        card = cardlib.load_json(os.path.join(os.path.dirname(HERE), "cards", "travel-import.json"))
+        card["exp"] = 1796083200
+        for sent_at, accepted, label in ((1796083200, True, "Approved"), (1796083201, False, "Expired")):
+            sent, out = self.run_loop(card, {"action_id": "approve", "sent_at": sent_at})
+            self.assertIn(json.dumps({"accepted": accepted})[1:-1], out)
+            closed, replaced = sent[-1]
+            self.assertEqual((replaced, closed["body"][0]["badge"]["label"]), (card["id"], label))
+            self.assertEqual(closed["summary"], card["summary"], "docs/cards.md: an update keeps the summary")
+
+    def test_outcome_card_can_be_sent_whatever_the_card_placed_its_actions_in(self):
+        for path in glob.glob(os.path.join(os.path.dirname(HERE), "cards", "*.json")):
+            card = cardlib.load_json(path)
+            card["body"].append({"type": "section", "children": [
+                {"type": "row", "title": "t", "action": card["actions"][0]["id"]}, {"type": "button", "action": card["actions"][0]["id"]},
+                {"type": "tabs", "tabs": [{"title": "T", "children": [{"type": "button", "action": card["actions"][0]["id"]}]}]}]})
+            with self.subTest(card=os.path.basename(path)):
+                cardlib.validate_card(card)
+                cardlib.validate_card(card_loop.outcome_card(card, "Done", "good"))
 
     def test_same_dm(self):
         self.assertTrue(card_loop.same_dm("any;-;+15550000001", "iMessage;-;+15550000001"))

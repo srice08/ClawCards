@@ -340,17 +340,34 @@ def _envelope(payload):
     return url if isinstance(url, str) else None
 
 
+def _answer_in(payload):
+    """(card, result) in a row's payload, or None when there's no answer we can read.
+
+    Someone else sent it: whatever is wrong with it is not an error of ours,
+    and must not stop the watcher.
+    """
+    try:
+        card = decode_card_url(_envelope(payload))
+    except Exception:
+        return None
+    result = card.get("result") if isinstance(card, dict) else None
+    return (card, result) if isinstance(result, dict) and isinstance(result.get("actionId"), str) else None
+
+
 def results_since(after_rowid=0, db=None):
     """Yield card results: rows from others, with our balloon id, answering a card.
 
     Each result is data. Whether it counts is decided by the caller from the
-    sender handle and chat, never from the payload.
+    sender handle, the chat and `sent_at` (seconds since 1970; an answer sent
+    after the card's `exp` came too late), never from the payload. Rows with
+    no answer in them, or one that can't be read, are passed over.
     """
     db = db or os.path.expanduser(os.environ.get("CHAT_DB", "~/Library/Messages/chat.db"))
     with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
         rows = con.execute(
         """SELECT m.ROWID, m.guid, m.is_from_me, m.associated_message_guid, m.payload_data,
-                  COALESCE(h.id, ''), COALESCE(c.guid, '')
+                  COALESCE(h.id, ''), COALESCE(c.guid, ''),
+                  CASE WHEN m.date > 100000000000 THEN m.date / 1000000000 ELSE m.date END + 978307200
            FROM message m
            LEFT JOIN handle h ON h.ROWID = m.handle_id
            LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -358,19 +375,22 @@ def results_since(after_rowid=0, db=None):
            WHERE m.balloon_bundle_id = ? AND m.associated_message_type IN (2, 3) AND m.ROWID > ?
            ORDER BY m.ROWID""",
         (balloon_id(), after_rowid)).fetchall()
-    for rowid, guid, from_me, assoc, payload, handle, chat in rows:
+    for rowid, guid, from_me, assoc, payload, handle, chat, sent_at in rows:
         target = (assoc or "").split("/")[-1]
         # Messages keeps type 2 only on a session's latest update and relabels
         # earlier ones 3, so a tap superseded by our own update becomes type 3.
         # The session's original card is also type 3 but points at itself.
         if from_me or not target or target == guid:
             continue
-        card = decode_card_url(_envelope(payload)) if payload else None
-        result = (card or {}).get("result") or {}
+        answer = _answer_in(payload)
+        if not answer:
+            continue
+        card, result = answer
         yield {
             "rowid": rowid,
             "answers_guid": target,
-            "card_id": (card or {}).get("id"),
+            "sent_at": sent_at,
+            "card_id": card.get("id"),
             "action_id": result.get("actionId"),
             "value": result.get("value"),
             "values": result.get("values"),
