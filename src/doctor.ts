@@ -49,7 +49,7 @@ function parseStatus(out: string): ImsgStatus | null {
   }
 }
 
-async function imsgChecks(path: string, deps: DoctorDeps): Promise<Check[]> {
+async function imsgChecks(path: string, onPath: boolean, deps: DoctorDeps): Promise<Check[]> {
   const install = `install openclaw/imsg ${MIN_IMSG} or later, or set imsgPath to it`;
   let out: string;
   try {
@@ -65,7 +65,9 @@ async function imsgChecks(path: string, deps: DoctorDeps): Promise<Check[]> {
   if (compareVersions(status.version, MIN_IMSG) < 0) {
     return [{ ok: false, what: `imsg ${status.version} is too old to send cards`, fix: `update it to ${MIN_IMSG} or later, then run \`imsg launch\`` }];
   }
-  const checks: Check[] = [{ ok: true, what: `imsg ${status.version}` }];
+  // The gateway, run as a service, may have a shorter PATH than this terminal.
+  const found = onPath ? ", on this terminal's PATH. If the gateway says it can't find imsg, set imsgPath to the full path (`which imsg`)" : "";
+  const checks: Check[] = [{ ok: true, what: `imsg ${status.version}${found}` }];
   const ready = status.v2_ready === true && status.selectors?.extensionBalloonMessage === true;
   checks.push(ready
     ? { ok: true, what: "imsg is connected to Messages and can send cards" }
@@ -86,7 +88,7 @@ export async function doctor(raw: Record<string, unknown> | undefined, deps: Doc
   const text = (key: string) => (typeof raw?.[key] === "string" ? { [key]: raw[key] } : {});
   const paths = parsed.ok ? parsed : parseConfig({ teamId: "0000000000", ...text("imsgPath"), ...text("chatDbPath") });
   if (paths.ok) {
-    checks.push(...(await imsgChecks(paths.config.imsgPath, deps)));
+    checks.push(...(await imsgChecks(paths.config.imsgPath, !paths.config.imsgPath.includes("/"), deps)));
     try {
       const db = await deps.openDb(paths.config.chatDbPath);
       try {

@@ -42,6 +42,11 @@ describe("clawcards doctor", () => {
     }
   });
 
+  test("says when only this terminal's PATH was searched for imsg", async () => {
+    assert.match(report(await doctor({ teamId: TEAM }, good())), /this terminal's PATH.*set imsgPath/);
+    assert.doesNotMatch(report(await doctor({ teamId: TEAM, imsgPath: "/opt/homebrew/bin/imsg" }, good())), /PATH/);
+  });
+
   test("an unreadable database points at Full Disk Access", async () => {
     const bad = await fixes({ teamId: TEAM }, good({ openDb: async () => { throw new Error("unable to open"); } }));
     assert.match(bad[0]!.fix!, /Full Disk Access/);
