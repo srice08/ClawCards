@@ -263,10 +263,30 @@ describe("the same verdict as cardlib.py", () => {
     }
     yield { ...clone(), actions: [{ id: "a", label: "A", kind: "confirm", destructive: true, consequence: "" }] };
     yield { ...clone(), body: [{ type: "row", title: "t", action: "nope" }] };
+    for (const names of [["Fri, 7 PM", "Sat"], ["A", "A", "B", "A"], ["", "A", ""], [",", "é \"x\"", "é \"x\""], ["Fri 7 PM", "Fri 8 PM"]]) {
+      yield { ...clone(), body: [{ type: "chips", name: "when", options: names, multi: true }] };
+      yield { ...clone(), body: [{ type: "tabs", tabs: [{ title: "T", children: [{ type: "choice", name: "when", options: names }] }] }] };
+      yield { ...clone(), expanded: [{ type: "section", children: [{ type: "checklist", name: "to do", items: names.map((id) => ({ id, label: "x, y" })) }] }] };
+    }
     yield { ...clone(), body: [{ type: "text", text: "héllo wörld · 🦞 \u007f" }] };
     yield [];
     yield "card";
   }
+
+  test("options and item ids that an answer can't tell apart are refused, in either view", () => {
+    const base = { v: 2, minRenderer: 2, id: "x", summary: "s", body: [{ type: "divider" }], actions: [] };
+    const chips = (options: string[], multi = false) => ({ ...base, body: [{ type: "chips", name: "when", options, multi }] });
+    const comma = 'card.body: chips "when": option "Fri, 7 PM" has a comma, which separates picks in the answer; write it without one';
+    assert.deepEqual(cardErrors(chips(["Fri, 7 PM", "Sat 8 PM"], true)), [comma]);
+    assert.deepEqual(cardErrors(chips(["Fri, 7 PM", "Sat 8 PM"])), [comma], "one pick too: apps already installed split it");
+    assert.deepEqual(cardErrors(chips(["A", "B", "A"])), ['card.body: chips "when": option "A" is there more than once']);
+    assert.deepEqual(cardErrors(chips(["", "B"])), ['card.body: chips "when" has an empty option']);
+    assert.deepEqual(cardErrors(chips(["Fri 7 PM", "Fri 8 PM"], true)), []);
+    const list = (id: string) => ({ ...base, expanded: [{ type: "checklist", name: "todo", items: [{ id, label: "Milk, eggs" }, { id: "b", label: "B" }] }] });
+    assert.deepEqual(cardErrors(list("a,b")), ['card.expanded: checklist "todo": item id "a,b" has a comma, which separates picks in the answer; write it without one']);
+    assert.deepEqual(cardErrors(list("b")), ['card.expanded: checklist "todo": item id "b" is there more than once']);
+    assert.deepEqual(cardErrors(list("a")), [], "a label may have commas: only ids come back");
+  });
 
   test("on hundreds of broken cards", () => {
     const cases = exampleCards.flatMap(({ card }) => [...mutations(card)]);

@@ -153,6 +153,30 @@ def _walk_nodes(nodes):
                 yield from _walk_nodes(tab.get("children"))
 
 
+def _pick_errors(node):
+    """What's wrong with the names a chips, choice or checklist node sends back.
+
+    An answer holds the ones picked in one string, joined by commas: a comma in
+    one splits it in two, an empty one reads as nothing picked, and two the same
+    can't be told apart.
+    """
+    if node.get("type") == "checklist":
+        what, names = "item id", [i.get("id") for i in node.get("items") or [] if isinstance(i, dict)]
+    elif node.get("type") in ("chips", "choice"):
+        what, names = "option", node.get("options") or []
+    else:
+        return []
+    show = lambda x: json.dumps(x, ensure_ascii=False)
+    where = f"{node['type']} {show(node.get('name'))}"
+    errors = [f"{where} has an empty {what}"] if "" in names else []
+    for n in dict.fromkeys(names):
+        if "," in n:
+            errors.append(f"{where}: {what} {show(n)} has a comma, which separates picks in the answer; write it without one")
+        if n and names.count(n) > 1:
+            errors.append(f"{where}: {what} {show(n)} is there more than once")
+    return errors
+
+
 def rule_errors(card):
     """Errors the schema can't express: references between fields (docs/cards.md)."""
     actions = [a for a in card.get("actions") or [] if isinstance(a, dict)]
@@ -162,6 +186,7 @@ def rule_errors(card):
         for node in _walk_nodes(card.get(where)):
             if node.get("type") in ("row", "button") and "action" in node and node["action"] not in ids:
                 errors.append(f"card.{where}: {node['type']} names action {node['action']!r}, which the card doesn't have")
+            errors += [f"card.{where}: {e}" for e in _pick_errors(node)]
     for i, a in enumerate(actions):
         if a.get("kind") == "expand" and not card.get("expanded"):
             errors.append(f"card.actions[{i}]: an expand action needs an 'expanded' view")
