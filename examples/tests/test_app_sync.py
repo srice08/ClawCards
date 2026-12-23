@@ -20,7 +20,10 @@ class AppSyncTests(unittest.TestCase):
         self.app = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.app)
         for rel in sync.SHARED:
-            shutil.copytree(ROOT / rel, self.app / rel, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+            if (ROOT / rel).is_file():
+                self.write(rel, (ROOT / rel).read_text())
+            else:
+                shutil.copytree(ROOT / rel, self.app / rel, ignore=shutil.ignore_patterns("__pycache__", ".*"))
         facts = json.loads((ROOT / "renderer.json").read_text())
         widths = ", ".join(str(w) for w in facts["bubble"]["widths"])
         schemes = ", ".join(f'"{s}"' for s in facts["openableSchemes"])
@@ -46,6 +49,12 @@ class AppSyncTests(unittest.TestCase):
     def test_changed_schema_fails(self):
         self.edit("schema/card.v2.schema.json", '"title"', '"Title"')
         self.assertEqual(sync.problems(ROOT, self.app), ["schema/card.v2.schema.json: differs from the app repo"])
+
+    def test_drifted_or_missing_guide_fails(self):
+        self.edit("docs/cards.md", "# Writing ClawCards cards", "# Writing cards")
+        (self.app / "examples/cardlib.py").unlink()
+        self.assertEqual(sync.problems(ROOT, self.app), [
+            "docs/cards.md: differs from the app repo", "examples/cardlib.py: only in this repo"])
 
     def test_file_on_one_side_fails(self):
         self.write("examples/cards/new-card.json", "{}")
