@@ -203,18 +203,20 @@ def largest_answer(card):
     actions = [a for a in card["actions"] if a["kind"] in ("confirm", "choice", "submit")]
     if not actions:
         return None
+    # By its size as written: an emoji takes more room than a letter.
+    longest = lambda all: max(all, key=lambda x: len(json.dumps(x)), default="")
     values = {}
     for node in [*_walk_nodes(card["body"]), *_walk_nodes(card.get("expanded"))]:
         kind = node["type"]
         if kind in ("chips", "choice"):
-            values[node["name"]] = ",".join(node["options"]) if node.get("multi") else max(node["options"], key=len, default="")
+            values[node["name"]] = ",".join(node["options"]) if node.get("multi") else longest(node["options"])
         elif kind == "checklist":
             values[node["name"]] = ",".join(i["id"] for i in node["items"])
         elif kind == "toggle":
             values[node["name"]] = "false"
         elif kind == "field":
             values[node["name"]] = _noise(node["name"], FIELD_ROOM)
-    result = {"actionId": max((a["id"] for a in actions), key=len), "value": max((a.get("value") or "" for a in actions), key=len),
+    result = {"actionId": longest(a["id"] for a in actions), "value": longest(a.get("value") or "" for a in actions),
               "values": values, "renderer": 2, "at": 1796025600.123456}
     data = _wire_json(_digits17({**card, "result": result})).replace(b"/", b"\\/")
     data = re.sub(rb'"\\u0000([^"]*)"', rb"\1", data)

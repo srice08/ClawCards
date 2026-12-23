@@ -534,7 +534,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           const here = currentChat(ctx);
           const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
           let base: Record<string, unknown> | undefined; // what an outcome closes
-          if (closing && prior.status === "sent") {
+          if (closing && !closing.void && prior.status === "sent") {
             if (!prior.card) {
               return fail(`Card "${card.id}" was sent before outcomes were kept: close it with the whole \`card\`, "actions": [] and a header badge.`);
             }

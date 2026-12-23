@@ -220,6 +220,14 @@ describe("config", () => {
     });
   });
 
+  test("a path may start with ~", () => {
+    const parsed = parseConfig({ teamId: TEAM, imsgPath: "~/bin/imsg", chatDbPath: "~/chat.db" });
+    assert.ok(parsed.ok);
+    assert.deepEqual([parsed.config.imsgPath, parsed.config.chatDbPath], [join(homedir(), "bin/imsg"), join(homedir(), "chat.db")]);
+    const other = parseConfig({ teamId: TEAM, imsgPath: "/opt/~/imsg" });
+    assert.ok(other.ok && other.config.imsgPath === "/opt/~/imsg");
+  });
+
   test("says what to set when something is missing or wrong", () => {
     const missing = parseConfig(undefined);
     assert.ok(!missing.ok && /teamId/.test(missing.problems[0]!));
@@ -480,6 +488,23 @@ describe("clawcards_send", () => {
     const row = (await store.lookup("dinner-pick")) as SentCard;
     assert.equal(row.voided, true);
     assert.equal(row.status, "unknown", "still not something to update");
+  });
+
+  test("a card with inputs, or from before outcomes, can be voided: nothing about it has to be shown", async () => {
+    resetCalls();
+    const { tools, store } = load(configured);
+    const t = tools(inIMessage());
+    assert.equal((await call(t.clawcards_send, { card: exampleCard() })).ok, true);
+    const before = calls().length;
+    assert.match(String((await call(t.clawcards_update, { id: "dinner-pick", outcome: { label: "Booked" } })).error), /has inputs/);
+    assert.deepEqual(await call(t.clawcards_update, { id: "dinner-pick", void: true }), { ok: true, cardId: "dinner-pick", voided: true });
+    assert.equal((await store.lookup("dinner-pick") as SentCard).voided, true);
+    assert.equal(calls().length, before, "nothing sent");
+
+    assert.equal((await call(t.clawcards_send, { card: { ...exampleCard(), id: "old" } })).ok, true);
+    const { card: _, ...old } = (await store.lookup("old")) as SentCard;
+    await store.register("old", old);
+    assert.equal((await call(t.clawcards_update, { id: "old", void: true })).voided, true);
   });
 
   test("frees the id when imsg fails, so the agent can retry", async () => {

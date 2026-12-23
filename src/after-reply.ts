@@ -149,12 +149,15 @@ export function unsentText(problems: Problem[]): string {
   const failed = problems.filter((p) => !p.maybe);
   const card = failed.some((p) => p.item.kind === "send");
   const update = failed.some((p) => p.item.kind === "update");
+  const maybe = (kind: Item["kind"]) => problems.some((p) => p.maybe && p.item.kind === kind);
   return [
     "[ClawCards] Your reply arrived, but what you queued to go after it didn't all follow.",
     JSON.stringify({ notSent: facts }, null, 1),
     ...(card ? ["They never saw the new card. Try it once more now with clawcards_send and the same id: on a turn this started it goes at once, and the result says whether it went."] : []),
     ...(update ? ["A card whose update didn't go still shows what it did before. Try the update once more now with clawcards_update: on a turn this started it goes at once, and the result says whether it went."] : []),
-    ...(failed.length < problems.length ? ["What may have arrived, don't send again: say what it asked in a message, in case they can't see it."] : []),
+    ...(maybe("send") ? ["A new card that may have arrived, don't send again: say what it asked in a message, in case they can't see it."] : []),
+    // The same content is the same version, so a repeat can't be answered twice.
+    ...(maybe("update") ? ["An update that may have arrived, make once more now with clawcards_update, exactly as it was: it replaces the card in place, so if it did arrive nothing changes."] : []),
     "If something still doesn't go and your reply didn't already say all they need to answer in words, send one short message that does. Otherwise, if they sent no message in this turn, end it with exactly NO_REPLY and no other text.",
   ].join("\n");
 }
