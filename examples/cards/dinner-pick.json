@@ -16,20 +16,19 @@
    "options": [
     "6:00",
     "6:45",
-    "7:30",
-    "8:15"
+    "7:30"
    ]
   },
   {
    "type": "row",
    "title": "Lark",
-   "trailing": "NW · $$$",
+   "trailing": "$$$",
    "action": "lark"
   },
   {
    "type": "row",
    "title": "Del Corso",
-   "trailing": "Pizza · $$",
+   "trailing": "$$",
    "action": "bdc"
   }
  ],

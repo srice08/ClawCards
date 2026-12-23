@@ -421,13 +421,15 @@ type.
 
 The tools can't measure a card's height, so stay well inside the bubble:
 
-- **The thread is a glance.** A header plus one or two compact blocks: up to
-  four `kv` lines, two rows with subtitles (three without), one `stats` row, a
-  three-step timeline, a ring. Lists, charts, tables, tabs and longer forms go in `expanded`, with an
+- **The thread is a glance.** A header, one compact block and one row of buttons.
+  A block is up to four `kv` lines, two rows with subtitles (three without), a
+  `stats` row and one short line, a three-step timeline, a ring, or a checklist of
+  three short items. More than that looks heavy in a conversation, and
+  overflows for anyone who reads with larger text. Lists, charts, tables, tabs and longer forms go in `expanded`, with an
   `expand` action.
 - **The answered card must fit too.** Once tapped, the card shows the answer
   where the buttons were, and that can be taller than the buttons: a card
-  with tappable rows grows by about 45 pt.
+  with tappable rows grows by about 40 pt.
 - **The card says what will happen; your reply says why.** Reasons, caveats and
   alternatives ("there's no red, crimson is closest") go in the reply. A card
   line is the fact alone: "Color", "Yellow → crimson".

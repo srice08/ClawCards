@@ -8,7 +8,7 @@
    "type": "header",
    "icon": "tray.full.fill",
    "title": "4 emails need you",
-   "subtitle": "Decide now, I'll do them together"
+   "subtitle": "I'll do them together"
   },
   {
    "type": "kv",
@@ -18,7 +18,7 @@
   {
    "type": "kv",
    "key": "Contractor",
-   "value": "$4,200 estimate"
+   "value": "$4,200"
   },
   {
    "type": "kv",

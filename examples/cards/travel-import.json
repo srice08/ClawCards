@@ -21,7 +21,7 @@
   },
   {
    "type": "callout",
-   "text": "The car booking has no pickup time. I'll ask the agency unless you add it.",
+   "text": "No pickup time for the car. Add it, or I'll ask.",
    "tone": "warn"
   }
  ],

@@ -16,17 +16,17 @@
    "items": [
     {
      "id": "lock",
-     "label": "Lock the front door (unlocked)",
+     "label": "Lock the front door",
      "checked": true
     },
     {
      "id": "garage",
-     "label": "Close the garage (open)",
+     "label": "Close the garage",
      "checked": true
     },
     {
      "id": "away",
-     "label": "Thermostat to Away (now 70°)",
+     "label": "Set the heat to Away",
      "checked": true
     }
    ]

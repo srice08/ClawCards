@@ -20,10 +20,9 @@
    "value": "Belt 7"
   },
   {
-   "type": "callout",
-   "text": "Check-in is 3p. Ask for early?",
-   "tone": "accent",
-   "icon": "clock.fill"
+   "type": "kv",
+   "key": "Check-in",
+   "value": "From 3:00p"
   },
   {
    "type": "button",

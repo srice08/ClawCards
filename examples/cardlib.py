@@ -508,6 +508,9 @@ def describe_fit(report):
     for w in report["widths"]:
         mark = "fits" if w["fits"] else "TOO TALL"
         lines.append(f"{w['width']:g} pt wide: {w['height']:g} of {report['maxHeight']:g} pt, {mark}")
+    if "largerText" in report:  # apps from before it was measured don't say
+        w = report["largerText"]
+        lines.append(f"With larger text: {w['height']:g} of {report['maxHeight']:g} pt, {'fits' if w['fits'] else 'TOO TALL'}")
     narrow = min(report["widths"], key=lambda w: w["width"])
     lines.append(f"Parts at {narrow['width']:g} pt:")
     lines += [f"  {p['height']:>4g} pt  {p['node']}" for p in narrow["parts"]]

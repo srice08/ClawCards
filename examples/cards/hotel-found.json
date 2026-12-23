@@ -8,7 +8,7 @@
    "type": "header",
    "icon": "bed.double.fill",
    "title": "Casa Lumiar Hotel",
-   "subtitle": "Lisbon · found in your email",
+   "subtitle": "Lisbon · from your email",
    "badge": {
     "label": "New",
     "tone": "accent"
@@ -18,11 +18,6 @@
    "type": "kv",
    "key": "Dates",
    "value": "Mar 12–16 · 4 nights"
-  },
-  {
-   "type": "kv",
-   "key": "Guests",
-   "value": "2 adults · 1 room"
   },
   {
    "type": "kv",

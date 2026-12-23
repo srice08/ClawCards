@@ -658,6 +658,8 @@ It lays the card out with the extension's own bubble code at each measured
 bubble width and prints:
 
 - the height at each width against the 300 pt cap, and whether it fits;
+- the height for someone who has set larger text (two steps up in the iPhone's
+  settings), with a note if it doesn't fit or cuts off a label there;
 - the height of each part at the narrowest width: the top strip, each body
   node (`body[2] timeline`) and the rest (padding, spacing, action bar);
 - the height once answered, for each round-trip action: the answered card
@@ -675,7 +677,9 @@ It exits 1 if the card doesn't fit or cuts off text, and 2 if it couldn't
 check (no simulator, or no PNGs when you asked for them). To fix a tall
 card, move the largest body node it names into `expanded`, or shorten the
 text that wraps. To fix cut-off text, shorten it, or move an action out of
-the bar. `--json` prints the raw report.
+the bar. A note about larger text doesn't fail the card, but fix it too: for
+those people its buttons give way to **Open to answer**. `--json` prints the raw
+report.
 
 ## Style guide
 
@@ -683,6 +687,8 @@ What the renderer does for you, so a card doesn't have to:
 
 - A leading header's badge moves to the top strip, so the title gets the
   row's full width.
+- The thread is set tighter than the full view, and text follows the size the
+  reader chose.
 - Text colors are adjusted to stay readable on the bubble in light and dark
   mode, whatever the tint. Filled buttons and chips get black or white text.
 - With two or more buttons the bar drops icons; only the primary action is
@@ -694,8 +700,10 @@ What the renderer does for you, so a card doesn't have to:
 What a card should do:
 
 - **One glance in the thread, everything else in `expanded`.** The body is
-  a header plus one or two compact blocks: stats and a caption, a short
-  timeline, a few rows or `kv` lines. Lists, charts, tables and longer forms
+  a header plus one compact block, or two very short ones, and one row of
+  buttons: stats and a caption, a short timeline, a few rows or `kv` lines.
+  A card that fills the bubble looks heavy in a conversation, and overflows for
+  anyone who reads with larger text. Lists, charts, tables and longer forms
   go in `expanded`, with an `expand` action. [Check the
   layout](#checking-the-layout) to see whether it fits.
 - **Short text.** Titles and subtitles of a few words, badge labels of one

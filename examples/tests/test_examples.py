@@ -309,6 +309,11 @@ class LayoutCheckTests(unittest.TestCase):
         self.assertIn("Answered with ok: 386 pt", text)
         self.assertIn("Note: Taller than the bubble", text)
 
+    def test_describe_fit_says_how_larger_text_fares(self):
+        self.assertNotIn("larger text", cardlib.describe_fit(FIT_REPORT))
+        report = {**FIT_REPORT, "largerText": {"width": 268.67, "height": 312, "fits": False, "clipped": []}}
+        self.assertIn("With larger text: 312 of 300 pt, TOO TALL", cardlib.describe_fit(report))
+
     def test_overflowing_card_is_refused_unless_allowed(self):
         fit = lambda card: FIT_REPORT  # noqa: E731
         with self.assertRaises(SystemExit) as e:

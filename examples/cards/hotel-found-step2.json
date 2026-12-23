@@ -21,11 +21,6 @@
   },
   {
    "type": "kv",
-   "key": "Guests",
-   "value": "2 adults · 1 room"
-  },
-  {
-   "type": "kv",
    "key": "Confirmation",
    "value": "CL-58213"
   },
