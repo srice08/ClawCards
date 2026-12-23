@@ -367,7 +367,7 @@ def results_since(after_rowid=0, db=None):
         rows = con.execute(
         """SELECT m.ROWID, m.guid, m.is_from_me, m.associated_message_guid, m.payload_data,
                   COALESCE(h.id, ''), COALESCE(c.guid, ''),
-                  CASE WHEN m.date > 100000000000 THEN m.date / 1000000000 ELSE m.date END + 978307200
+                  COALESCE(CASE WHEN m.date > 100000000000 THEN m.date / 1000000000 ELSE m.date END, 0) + 978307200
            FROM message m
            LEFT JOIN handle h ON h.ROWID = m.handle_id
            LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID

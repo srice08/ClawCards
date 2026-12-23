@@ -158,11 +158,12 @@ class ExampleTests(unittest.TestCase):
         good = plain({"id": "x", "result": {"actionId": "approve", "renderer": 2, "at": 1}})
         # 2026-12-01T00:00:00Z, in Messages' nanoseconds since 2001
         rows.append((99, "TAP", 0, "ORIG", 2, good, BALLOON, 1, 1, (1796083200 - 978307200) * 10**9))
+        rows.append((100, "UNDATED", 0, "ORIG", 2, good, BALLOON, 1, 1, None))
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, "chat.db")
             fixture_db(db, rows)
             results = list(cardlib.results_since(0, db=db))
-        self.assertEqual([(r["rowid"], r["action_id"], r["sent_at"]) for r in results], [(99, "approve", 1796083200)])
+        self.assertEqual([(r["rowid"], r["action_id"], r["sent_at"]) for r in results], [(99, "approve", 1796083200), (100, "approve", 978307200)])
 
     def run_loop(self, card, *results):
         """What card_loop sends and prints, given what comes back."""
