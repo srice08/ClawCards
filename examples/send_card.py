@@ -9,7 +9,7 @@ Only the card is sent, never a separate text: the card's own `summary` is
 its text fallback (README "Mac Messages").
 
 Before sending, the card's layout is measured in a simulator if one has the
-app (`check_fit.py`, `make fit-sim`). A card taller than the bubble is
+app (`check_fit.py`). A card taller than the bubble is
 refused unless --allow-overflow; with no simulator the check is skipped.
 """
 import argparse

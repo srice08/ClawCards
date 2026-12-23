@@ -5,9 +5,10 @@
   check_fit.py cards/travel-import.json --png out/    # plus light and dark PNGs
   check_fit.py cards/*.json --json                    # the raw reports
 
-Needs a booted iOS simulator with ClawCards installed (`make fit-sim`).
+Needs a booted iOS simulator with ClawCards installed (`make fit-sim` in the
+app's repo, which isn't public yet).
 Exits 1 if a card is taller than the bubble or cuts off text (an action
-label, a header title or subtitle), 2 if it couldn't be checked.
+label, a header title or subtitle, a kv key or value), 2 if it couldn't be checked.
 How to write cards: docs/cards.md ("Checking the layout").
 """
 import argparse

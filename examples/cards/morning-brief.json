@@ -45,13 +45,13 @@
   }
  ],
  "tint": "#F4B400",
- "footer": "Lobster · Brief",
+ "footer": "Agent · Brief",
  "expanded": [
   {
    "type": "header",
    "icon": "sun.max.fill",
    "title": "Wednesday, Dec 2",
-   "subtitle": "Seattle · 48° and showers later"
+   "subtitle": "48° and showers later"
   },
   {
    "type": "chart",

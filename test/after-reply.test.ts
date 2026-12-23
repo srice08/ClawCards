@@ -718,7 +718,7 @@ describe("updates after the reply (D3e, D3f)", () => {
     assert.equal(after.updates, before.updates + 1);
   });
 
-  test("an update with buttons needs the reply to name the code; one that never goes leaves the card as he saw it", async () => {
+  test("an update with buttons needs the reply to name the code; one that never goes leaves the card as they saw it", async () => {
     const w = await sentProposal();
     const before = (await w.store.lookup("approval-K7QM"))!;
     await w.call("R2", "clawcards_update", { template: "approval", vars });
