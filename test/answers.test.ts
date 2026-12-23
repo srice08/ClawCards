@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
+import { deflateRawSync } from "node:zlib";
 import { cardVersion, fingerprint, judge, type Delivery, type TapRow } from "../src/answers.ts";
 import { cardUrl, decodeCardUrl, DEFLATE, PLAIN } from "../src/card.ts";
 import { openChatDb, payloadCard } from "../src/chatdb.ts";
@@ -1012,13 +1013,15 @@ describe("chat.db reader", () => {
     assert.ok(cardUrl(big).startsWith(DEFLATE));
     chat.tap({ url: answered(card(), { actionId: "yes", values: { time: "7:30" } }) });
     chat.tap({ url: answered(card(), { actionId: "no" }), type: 3, answers: "p:0/CARD-9", chat: 3, handle: 2 });
-    chat.tap({ url: cardUrl(big) });
+    const bigAnswer = DEFLATE + deflateRawSync(JSON.stringify({ ...big, result: { actionId: "yes", renderer: 2, at: T0 } })).toString("base64");
+    chat.tap({ url: bigAnswer });
+    chat.tap({ url: cardUrl(card()) }); // no answer in it: neither counts it
     chat.tap({ url: cardUrl(card()), fromMe: 1 });
     chat.db.exec("INSERT INTO message (guid, is_from_me, associated_message_guid, associated_message_type, balloon_bundle_id) VALUES ('SELF', 0, 'SELF', 3, '" + BALLOON + "')");
     const source = await openChatDb(chat.path, BALLOON);
-    const ours = source.after(0, 100).filter((r) => r.answersGuid && !r.fromMe).map((r) => {
+    const ours = source.after(0, 100).filter((r) => r.answersGuid && !r.fromMe && r.card?.result).map((r) => {
       const result = (r.card?.result ?? {}) as Record<string, unknown>;
-      return { rowid: r.rowid, answers_guid: r.answersGuid, card_id: r.card?.id, action_id: result.actionId ?? null, values: result.values ?? null, sender: r.sender, chat: r.chatGuid };
+      return { rowid: r.rowid, answers_guid: r.answersGuid, sent_at: r.sentAt, card_id: r.card?.id, action_id: result.actionId ?? null, values: result.values ?? null, sender: r.sender, chat: r.chatGuid };
     });
     source.close();
     const script = "import json,sys; sys.path.insert(0,sys.argv[1]); import cardlib; print(json.dumps(list(cardlib.results_since(0,sys.argv[2]))))";
