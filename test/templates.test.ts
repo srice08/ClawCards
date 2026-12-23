@@ -162,6 +162,18 @@ describe("filling", () => {
     assert.ok(fill({ ...good, summary: "Room [12] and SY 101" }).ok);
   });
 
+  test("a var may be Persian, or hold a flag or a family; a joiner can't split a code", () => {
+    const england = `\u{1F3F4}${[..."gbeng"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("")}\u{E007F}`;
+    for (const summary of ["کتاب\u200Cها", `Tickets ${england}`, "Room for 👨\u200D👩\u200D👧"]) {
+      const r = fill({ ...good, summary });
+      assert.ok(r.ok, errorsOf(r));
+      assert.equal(r.card.summary, `[K7QM] ${summary}`);
+    }
+    for (const summary of ["[P3\u200DXW]", "[P3\u200CXW]", "[\u200FP3XW] שלום"]) {
+      assert.match(errorsOf(fill({ ...good, summary })), /control or invisible character/);
+    }
+  });
+
   test("stores the normalized text", () => {
     const r = fill({ ...good, summary: "ｆｕｌｌ width" });
     assert.ok(r.ok);
