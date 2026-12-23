@@ -551,6 +551,19 @@ describe("the card after the reply: what was really delivered", () => {
     assert.equal(await w.store.lookup("approval-K7QM"), undefined);
   });
 
+  test("a reply in Persian or Hebrew, or with England's flag, brings its approval card", async () => {
+    const flag = `\u{1F3F4}${[..."gbeng"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("")}\u{E007F}`;
+    for (const reply of ["می\u200Cخواهم بخرم [K7QM]", "לקנות C++\u200F? [K7QM]", `Tickets for ${flag} [K7QM]`]) {
+      const w = world();
+      await propose(w);
+      w.reply("R1", reply);
+      w.delivered(reply);
+      await w.advance(AFTER_REPLY_MS);
+      assert.deepEqual(kinds(w), ["card"], JSON.stringify(reply));
+      resetAfterReply();
+    }
+  });
+
   test("a card that needed no code isn't marked as following a reply that named one", async () => {
     const w = world();
     await w.call("R1", "clawcards_send", { card: exampleCard() });

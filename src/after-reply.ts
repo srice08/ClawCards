@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import type { Config } from "./config.ts";
 import type { DeliveryContext, KeyedStore, PluginLogger } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
-import { HIDDEN } from "./hidden.ts";
+import { hasHidden } from "./hidden.ts";
 import { withCardLock } from "./locks.ts";
 import { keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import type { ChatTarget } from "./targets.ts";
@@ -323,7 +323,7 @@ export function createOutbox(deps: OutboxDeps) {
         if (await expireItem(b.runId, item, "the reply didn't name it")) problems.push({ item, why: config ? `your reply didn't include "${item.needs}", which it needs` : "the plugin isn't configured" });
         continue;
       }
-      if (item.needs !== undefined && HIDDEN.test(b.delivered)) {
+      if (item.needs !== undefined && hasHidden(b.delivered)) {
         if (await expireItem(b.runId, item, "the reply has hidden characters or a direction override")) {
           problems.push({ item, why: "your reply holds an invisible or direction-changing character, which a message asking for this can't" });
         }

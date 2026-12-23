@@ -239,8 +239,9 @@ time costs tokens and drifts. A template is a saved card with slots:
   `{"$each": "<list var>", "node": {…}}` may appear only in the template's own
   node arrays and becomes one node per item, with `{{item.<field>}}` inside. A
   list item must be an object of strings with exactly the declared fields.
-  Every var's text is NFKC-normalized, and control and format characters
-  (`\p{Cc}`, `\p{Cf}`, U+0085, U+2028, U+2029) are refused, before
+  Every var's text is NFKC-normalized, and line breaks, control characters and
+  invisible ones are refused (`src/hidden.ts`; joiners pass where a script or an
+  emoji needs them, and so do England's, Scotland's and Wales's flags), before
   `maxLength` and `pattern` see it, so a zero-width or full-width look-alike
   can't slip past a pattern. An
   unknown, missing, over-long or non-matching var refuses the fill. No
@@ -285,7 +286,9 @@ can't (a Mac without the app, a notification).
   a `chat_id:N` target is looked up in `chat.db` (guid, else identifier), as
   `send-balloon --chat-id` does. Values are attached (`--text=…`), so a text
   starting with a dash is still text. At most 8000 characters, and no control
-  characters (but line breaks and tabs) or direction overrides.
+  characters (but line breaks and tabs), direction overrides or hidden
+  characters: `src/hidden.ts` says which invisible ones are ordinary writing
+  (Persian's non-joiner, a Hebrew line's direction marks) and pass.
 - **Text first, card after.** The card goes only once the text is sent. A
   failed text sends nothing and frees the id; one that may have arrived sends
   no card either. A card that fails after its text says so, and tells the
@@ -299,9 +302,8 @@ can't (a Mac without the app, a notification).
   filled the same way (`includes` as at the send); any other update may close
   it (`"actions": []`) but not ask anything its text never named. `validate`
   checks a text if given, and otherwise notes the rule (an update draft sends
-  no text). `list` shows the rule. Format characters (but the emoji joiner)
-  and controls (but tab and line breaks) are refused in a text. send-rich has
-  no file option, so the text is in imsg's argv, unlike the card URL.
+  no text). `list` shows the rule. send-rich has no file
+  option, so the text is in imsg's argv, unlike the card URL.
 
 **4c. The card after the reply (0.1.0-beta.7)** — on a turn that needs a
 reply, OpenClaw doesn't accept `NO_REPLY` after a plugin's send: only a
