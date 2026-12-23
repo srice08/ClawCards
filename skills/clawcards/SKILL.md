@@ -424,7 +424,7 @@ The tools can't measure a card's height, so stay well inside the bubble:
 - **The thread is a glance.** A header, one compact block and one row of buttons.
   A block is up to four `kv` lines, two rows with subtitles (three without), a
   `stats` row and one short line, a three-step timeline, a ring, or a checklist of
-  three or four short items. More than that looks heavy in a conversation, and
+  three short items. More than that looks heavy in a conversation, and
   overflows for anyone who reads with larger text. Lists, charts, tables, tabs and longer forms go in `expanded`, with an
   `expand` action.
 - **The answered card must fit too.** Once tapped, the card shows the answer
