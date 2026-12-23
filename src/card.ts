@@ -92,6 +92,27 @@ function* walkNodes(nodes: unknown): Generator<Node> {
   }
 }
 
+/**
+ * What's wrong with the names a chips, choice or checklist node sends back.
+ * An answer holds the ones picked in one string, joined by commas: a comma in
+ * one splits it in two, an empty one reads as nothing picked, and two the same
+ * can't be told apart.
+ */
+function pickErrors(node: Node): string[] {
+  const list = node.type === "checklist";
+  if (!list && node.type !== "chips" && node.type !== "choice") return [];
+  const what = list ? "item id" : "option";
+  const all = list ? (Array.isArray(node.items) ? node.items : []).filter(isNode).map((i) => i.id) : Array.isArray(node.options) ? node.options : [];
+  const names = all.filter((n) => typeof n === "string");
+  const where = `${node.type} ${JSON.stringify(node.name)}`;
+  const errors = names.includes("") ? [`${where} has an empty ${what}`] : [];
+  for (const n of new Set(names)) {
+    if (n.includes(",")) errors.push(`${where}: ${what} ${JSON.stringify(n)} has a comma, which separates picks in the answer; write it without one`);
+    if (n && names.indexOf(n) !== names.lastIndexOf(n)) errors.push(`${where}: ${what} ${JSON.stringify(n)} is there more than once`);
+  }
+  return errors;
+}
+
 /** Errors the schema can't express: references between fields (docs/cards.md). */
 export function ruleErrors(card: Node): string[] {
   const actions = (Array.isArray(card.actions) ? card.actions : []).filter(isNode);
@@ -103,6 +124,7 @@ export function ruleErrors(card: Node): string[] {
       if ((node.type === "row" || node.type === "button") && "action" in node && !ids.includes(node.action)) {
         errors.push(`card.${where}: ${node.type} names action '${String(node.action)}', which the card doesn't have`);
       }
+      errors.push(...pickErrors(node).map((e) => `card.${where}: ${e}`));
     }
   }
   actions.forEach((a, i) => {

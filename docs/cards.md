@@ -445,7 +445,7 @@ Tappable options, one or several (`multi`).
 |---|---|---|---|
 | `name` | string | yes | |
 | `label` | string | | Shown above the chips. |
-| `options` | [string] | yes | At least one. Avoid commas in options. |
+| `options` | [string] | yes | At least one, each different, with no commas: picks come back joined by them. |
 | `multi` | boolean | | Allow several. |
 
 ```json
@@ -459,7 +459,7 @@ The same control as `chips`, without a label. Prefer `chips`.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `name` | string | yes | |
-| `options` | [string] | yes | At least one. |
+| `options` | [string] | yes | As for `chips`. |
 | `multi` | boolean | | |
 
 ```json
@@ -474,7 +474,7 @@ Items to tick, each with an id. `checked` items start ticked.
 |---|---|---|---|
 | `name` | string | yes | |
 | `items` | [object] | yes | |
-| `items[].id` | string | yes | Comes back in the value. No commas. |
+| `items[].id` | string | yes | Comes back in the value. Each different, with no commas. |
 | `items[].label` | string | yes | |
 | `items[].checked` | boolean | | Starts ticked. |
 
