@@ -70,7 +70,7 @@ All under `plugins.entries.clawcards.config`. Only `teamId` is required.
 | `teamId` | The app's Apple Team ID. `balloonId` gives the whole balloon id instead. |
 | `owners` | In a group chat, only these people's answers count: phone numbers with country code, or email addresses. Without it, cards with buttons aren't sent to groups. In a direct chat, the person you're talking to can always answer. |
 | `recipients` | Other chats the agent may send cards to, besides the conversation it's in. |
-| `imsgPath` | Where `imsg` is, if it isn't on the gateway's `PATH`. |
+| `imsgPath` | The full path of `imsg`, if it isn't on the gateway's `PATH`. A gateway run as a service often has a shorter one than your terminal. |
 | `chatDbPath` | Messages' database. Default `~/Library/Messages/chat.db`. |
 | `sendTimeoutSeconds`, `pollSeconds` | How long a send may take (30), and how often to look for answers (2). |
 | `pinnedTemplates` | Card templates the agent can use but not change: a list of `{path, sha256}`. |
