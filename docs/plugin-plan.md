@@ -192,7 +192,7 @@ archived URL in `payload_data`).
 - The agent's turn uses `createIfMissing`: a card may be answered after its
   session was reset, so the text stands alone.
 - A tap's text is empty or only placeholder characters (U+FFFD U+FFFC on a
-  real tap, lobster-config 2026-12-04). OpenClaw drops only empty messages,
+  real tap, 2026-12-04). OpenClaw drops only empty messages,
   so a `before_dispatch` hook ends the others before they start a turn about
   nothing. Only taps on cards this plugin sent.
 - **Older gateways, from 2026.10.4** (`legacy.ts`): before

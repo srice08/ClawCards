@@ -386,7 +386,7 @@ def results_since(after_rowid=0, db=None):
 # so a card's layout is measured by the real renderer: the app, launched in
 # an iOS simulator with `-fitCard <json> -fitOut <dir>`, writes report.json
 # (heights per bubble width, a per-node breakdown, notes) and light and dark
-# PNGs. Install the app with `make fit-sim`.
+# PNGs. `make fit-sim` in the app's repo installs the app.
 
 APP_ID = "com.quietnebula.clawcards"
 
@@ -411,7 +411,7 @@ def fit_simulator():
     for d in devices:
         if d.get("state") == "Booted" and _simctl("get_app_container", d["udid"], APP_ID).returncode == 0:
             return d["udid"]
-    raise FitUnavailable("no booted simulator has ClawCards installed; run `make fit-sim`"
+    raise FitUnavailable("no booted simulator has ClawCards installed; run `make fit-sim` in the app's repo"
                          + (f" (CLAWCARDS_SIM={want})" if want else ""))
 
 

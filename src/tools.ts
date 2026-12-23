@@ -633,7 +633,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           // status card, but not one that only closed it.
           const keep = !closing && (version.offers.length > 0 || !versions.some((v) => v.offers.length));
           if (runId && !status && deps.outbox) {
-            // Recorded only when it goes, so one that never goes leaves the card as he sees it.
+            // Recorded only when it goes, so one that never goes leaves the card as they see it.
             const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
             if (!deps.outbox.queue(runId, ctx.sessionKey!, {
               kind: "update", cardId: card.id, target, url, summary: card.summary, ...whom(ctx),
