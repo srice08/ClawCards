@@ -376,6 +376,8 @@ describe("size limits", () => {
       { ...base, minRenderer: 2, body: [text(2700)], expanded: form, actions: [ok, { id: "more", label: "More", kind: "expand" }] },
       { ...base, minRenderer: 2, body: [text(24_360)], actions: [ok] },
       { ...base, minRenderer: 1, body: [{ type: "ring", value: 0.6, label: "a/b" }, { type: "chart", points: [{ label: "x", value: 19.99 }, { label: "y", value: 0.5 }, { label: "z", value: 3 }] }], actions: [ok] },
+      // The biggest option is the one that takes the most bytes, not the longest to look at.
+      { ...base, minRenderer: 1, body: [{ type: "chips", name: "c", options: ["ten letters", "🦞🦞🦞🦞", "éééééé"] }], actions: [ok, { id: "🦞🦞", label: "x", kind: "confirm" }, { id: "abc", label: "x", kind: "confirm" }] },
     ] as unknown as Card[];
     const script = "import json,sys; sys.path.insert(0, sys.argv[1]); import cardlib; print(json.dumps([cardlib.largest_answer(c) for c in json.load(sys.stdin)]))";
     const theirs = JSON.parse(execFileSync("python3", ["-I", "-c", script, new URL("examples/", root).pathname], { input: JSON.stringify(cards) }).toString()) as ([number, number] | null)[];
@@ -388,6 +390,8 @@ describe("size limits", () => {
     // The app writes 0.6 as 0.59999999999999998, 19.99 as 19.989999999999998, and a/b as a\\/b.
     const plain = canonicalJson({ ...cards[5], result: { actionId: "ok", value: "the-value", values: {}, renderer: 2, at: 1796025600.123456 } });
     assert.equal(largestAnswer(cards[5]!)!.json - plain.length, 16 + 13 + 1);
+    const picked = canonicalJson({ ...cards[6], result: { actionId: "🦞🦞", value: "the-value", values: { c: "🦞🦞🦞🦞" }, renderer: 2, at: 1796025600.123456 } });
+    assert.equal(largestAnswer(cards[6]!)!.json, picked.length);
     assert.throws(() => cardUrl(cards[2]), /an answer to this card could be \d+ bytes; a phone can send back 5000/, "it fits as sent, not answered");
     assert.ok(cardUrl({ ...cards[2], body: [text(2700)] }), "without the inputs it does");
     assert.ok(cardUrl({ ...cards[2], minRenderer: 2 }), "and compressed it does");

@@ -276,6 +276,27 @@ describe("the card after the reply", () => {
     assert.equal(w.told.length, 1);
   });
 
+  test("an update that may have arrived is made again, not treated as a new card", async () => {
+    const w = world();
+    const { requesterSenderId: _, ...woken } = here;
+    const plain = { ...exampleCard(), body: exampleCard().body.filter((n: { type: string }) => n.type !== "chips") };
+    await w.call("R0", "clawcards_send", { card: plain }, woken);
+    w.opts.failBalloon = "uncertain";
+    await w.call("R1", "clawcards_update", { id: "dinner-pick", outcome: { label: "Booked" } });
+    w.reply("R1", "Booked it.");
+    w.delivered("Booked it.");
+    await w.advance(AFTER_REPLY_MS);
+    const { text } = w.told[0]!;
+    assert.equal(notSent(text)[0].mayHaveArrived, true);
+    assert.match(text, /An update that may have arrived, make once more now with clawcards_update/);
+    assert.doesNotMatch(text, /don't send again|say what it asked/, "that's for a new card");
+    // As it's told to, in the turn that starts: the same version, so it stays closed.
+    delete w.opts.failBalloon;
+    const versions = (await w.store.lookup("dinner-pick"))!.versions.length;
+    assert.equal((await w.call("R2", "clawcards_update", { id: "dinner-pick", outcome: { label: "Booked" } }, woken)).ok, true);
+    assert.equal((await w.store.lookup("dinner-pick"))!.versions.length, versions);
+  });
+
   test("nothing is told when the card went, or when the reply never arrived", async () => {
     const w = world();
     await w.call("R1", "clawcards_send", { card: exampleCard() });

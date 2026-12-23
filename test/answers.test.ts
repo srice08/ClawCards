@@ -685,6 +685,18 @@ describe("watcher", () => {
     assert.equal(await s.watcher().tell("unsent:2", { text: "x", sessionKey: "not-an-agent" }), false);
   });
 
+  test("the log says when what it gave up on was a card that didn't go, not an answer", async () => {
+    const s = setup();
+    const lost = { status: "accepted" as const, attempts: 0, turns: 2, text: "x", agentId: "main", sessionKey: "agent:main:main" };
+    await s.stores.deliveries.register("unsent:1", lost);
+    await s.stores.deliveries.register("GUID#0", { ...lost, tapGuid: "TAP" });
+    await s.tick();
+    const gaveUp = s.logs.filter((l) => /gave up/.test(l));
+    assert.equal(gaveUp.length, 2);
+    assert.equal(gaveUp.filter((l) => /about a card that didn't go: none of the 2 turns/.test(l)).length, 1);
+    assert.equal(gaveUp.filter((l) => /about an answer: none of the 2 turns/.test(l)).length, 1);
+  });
+
   test("remembers which action was tapped, for closing the card", async () => {
     const s = setup();
     await s.tick();
