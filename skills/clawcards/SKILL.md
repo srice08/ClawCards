@@ -138,9 +138,9 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   `"pinned": true` (see Trust). A card stays pinned only while you update it
   from the same template with the same vars (a retry); any other update,
   including one with other vars, makes it yours.
-- **Var text** is normalized, and a line break or an invisible character
-  (including the joiners inside some emoji) is refused, so nothing in a var can
-  look like something it isn't. `pattern` is for pinned templates only; in
+- **Var text** is normalized, and a line break or an invisible character is
+  refused (but the joiners that emoji and scripts like Persian need), so
+  nothing in a var can look like something it isn't. `pattern` is for pinned templates only; in
   yours, use `maxLength`.
 
 ## Trust
