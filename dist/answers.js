@@ -1,0 +1,187 @@
+// Deciding whether a tap counts, and what to tell the agent about it. Pure
+// functions: the watcher (watcher.ts) does the reading and delivering.
+//
+// The trust rule (README "Trust model"): a tap is worth exactly a text reply
+// from the same person in the same chat. Who answered comes from the row's
+// sender and chat. The payload only says which offered action they chose
+// and what they typed; everything else in the event is our own record.
+import { createHash } from "node:crypto";
+import { canonicalJson, OUTCOME_ID } from "./card.js";
+import { chatKey, normalizeHandle } from "./targets.js";
+const isObject = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+const list = (x) => (Array.isArray(x) ? x : []);
+const INPUTS = new Set(["chips", "choice", "checklist", "field", "toggle"]);
+const LOCAL_KINDS = new Set(["expand", "local"]); // never sent back
+const MAX_TEXT = 4000; // per input, in what the agent sees
+function inputNames(nodes) {
+    return list(nodes).filter(isObject).flatMap((n) => [
+        ...(INPUTS.has(String(n.type)) && typeof n.name === "string" ? [n.name] : []),
+        ...inputNames(n.children),
+        ...list(n.tabs).filter(isObject).flatMap((t) => inputNames(t.children)),
+    ]);
+}
+const hash = (s) => createHash("sha256").update(s).digest("hex").slice(0, 32);
+/**
+ * Identifies a card's content whoever encoded it. The app re-encodes the
+ * card it answers and writes out defaults (`"multi":false`), so false and
+ * null fields are dropped on both sides, and so is the answer itself.
+ */
+export function fingerprint(card) {
+    const plain = (x) => {
+        if (Array.isArray(x))
+            return x.map(plain);
+        if (!isObject(x))
+            return x;
+        return Object.fromEntries(Object.entries(x).filter(([, v]) => v !== false && v !== null).map(([k, v]) => [k, plain(v)]));
+    };
+    const { result: _, ...rest } = card;
+    return hash(canonicalJson(plain(rest)));
+}
+/** What we need to remember about a card we send, to judge answers to it. */
+export function cardVersion(card, n) {
+    return {
+        n,
+        print: fingerprint(card),
+        offers: list(card.actions).filter(isObject).filter((a) => !LOCAL_KINDS.has(String(a.kind))).map((a) => ({
+            id: String(a.id),
+            label: String(a.label),
+            ...(typeof a.value === "string" ? { value: a.value } : {}),
+        })),
+        inputs: [...new Set([...inputNames(card.body), ...inputNames(card.expanded)])],
+        ...(typeof card.exp === "number" ? { exp: card.exp } : {}),
+    };
+}
+export function judge(row, record, owners) {
+    const ignore = (reason) => ({ kind: "ignore", reason });
+    const hold = (reason) => ({ kind: "hold", reason });
+    if (row.self)
+        return { kind: "skip" };
+    if (!row.card)
+        return row.empty ? hold("no payload yet") : ignore("no readable card in it");
+    // Sends are recorded before imsg runs, so this is never just early.
+    if (!record)
+        return ignore("no card with that id was sent");
+    if (!row.chatGuid)
+        return hold("not in a chat yet");
+    if (record.status === "queued")
+        return ignore("that card hasn't been sent: it's waiting for a reply");
+    if (record.status === "sending")
+        return hold("the card's send isn't confirmed");
+    // Whose answer, to which card: from the row and our record only.
+    // A send that never confirmed left us no guid. The card coming back with
+    // exactly the content we sent, from the chat we sent it to, shows it arrived.
+    const unconfirmed = record.status === "unknown";
+    const ours = unconfirmed
+        ? row.answersGuid !== "" && (record.versions ?? []).some((v) => v.print === fingerprint(row.card))
+        : record.guid !== "" && row.answersGuid === record.guid;
+    if (!ours)
+        return ignore("answers a message we didn't send");
+    if (record.chatKey !== chatKey(row.chatGuid) && record.chatKey !== `rowid:${row.chatRowid}`)
+        return ignore("wrong chat");
+    const group = !row.chatGuid.includes(";-;");
+    // The Mac's own messages count only in a chat with oneself, as OpenClaw's
+    // iMessage channel does for text: someone running the gateway on their own
+    // Apple ID answers there. Our cards and updates are in that chat too, but
+    // carry no answer.
+    if (row.fromMe) {
+        const self = group ? "" : normalizeHandle(row.chatGuid.split(";-;")[1]);
+        if (!self || normalizeHandle(row.ownHandle ?? "") !== self)
+            return ignore("sent by the Mac's own account");
+    }
+    // A DM has one other person, the one the card was sent to.
+    const sender = normalizeHandle((!row.fromMe && row.sender) || (group ? "" : row.chatGuid.split(";-;")[1]));
+    if (!sender)
+        return ignore("no sender");
+    if (group && !owners.some((o) => normalizeHandle(o) === sender))
+        return ignore("sent in a group by someone not in owners");
+    const result = isObject(row.card.result) ? row.card.result : null;
+    if (!result || typeof result.actionId !== "string")
+        return ignore("no answer in it");
+    if (result.actionId === OUTCOME_ID)
+        return ignore("it's a card we closed, not an answer");
+    // Which version they were looking at; among identical ones, the newest. An
+    // unknown print is a version too old to be on record, or the app encoding
+    // the card some new way. Then the newest version offering the action is
+    // only a guess, unless there has only ever been one.
+    const versions = record.versions ?? [];
+    if (!versions.length)
+        return ignore("the card was sent before this plugin read answers");
+    const latest = versions.at(-1);
+    const offering = (v) => v.offers.some((o) => o.id === result.actionId);
+    const print = fingerprint(row.card);
+    const known = versions.findLast((v) => v.print === print);
+    const version = known ?? versions.findLast(offering);
+    const uncertain = !known && latest?.n !== 0;
+    // Our own closed card may name the action that was tapped. One we can't match
+    // to a version, on a card we've closed, is that, not a guess worth a turn.
+    if (uncertain && latest?.closed && row.fromMe)
+        return ignore("it's a card we closed, not an answer");
+    const offer = version?.offers.find((o) => o.id === result.actionId);
+    if (!latest || !version || !offer)
+        return ignore("not an action the card offered");
+    if (version.exp !== undefined && row.sentAt > version.exp)
+        return ignore("answered after the card expired");
+    const given = isObject(result.values) ? result.values : {};
+    const values = {};
+    for (const name of version.inputs) {
+        const v = Object.hasOwn(given, name) ? given[name] : undefined;
+        if (typeof v === "string")
+            values[name] = v.length > MAX_TEXT ? `${v.slice(0, MAX_TEXT)}… (cut)` : v;
+    }
+    return {
+        kind: "accept",
+        answer: {
+            // A guess gets its own claim, so it can't use up a real version's answer.
+            claim: `${unconfirmed ? `id:${hash(record.cardId)}` : record.guid}#${uncertain ? `?${print}` : version.n}`,
+            version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
+            // From our record of that version; a guessed version vouches for nothing.
+            ...(version.template && !uncertain ? { template: version.template } : {}),
+            ...(record.voided ? { voided: true } : {}),
+            ...(version.pinned && !uncertain && !record.voided ? { pinned: true } : {}),
+            ...(version.led && !uncertain && !record.voided ? { followedReply: true } : {}),
+        },
+    };
+}
+/**
+ * The closed card is the answer to a tap: a text saying the same is a second
+ * message. A turn a tap starts may end without a reply; one a message starts
+ * may not (after-reply.ts), and a tap's event can land in one, if they typed
+ * something before it woke the agent. There the update is queued.
+ */
+export const QUIET_NOTE = "If they sent no message in this turn, that update went at once and the card now says all there is to say, end this turn with exactly NO_REPLY and no other text: a message would only say it again. " +
+    "Do write a message if they also sent one or the update is queued to go after your reply, if anything failed, was only partly done or came out different from what the card said, if the card couldn't be updated, or if they need to know or answer something it doesn't show.";
+/**
+ * What the agent is told. It may arrive hours later or in a fresh session,
+ * so it stands alone. What the person typed stays inside a JSON string.
+ */
+export function answerText(record, answer, sentAt) {
+    const facts = {
+        cardId: record.cardId,
+        card: record.summary,
+        action: answer.action,
+        ...(answer.template ? { template: answer.template } : {}),
+        ...(answer.pinned ? { pinned: true } : {}),
+        ...(answer.followedReply ? { followedReply: true } : {}),
+        ...(Object.keys(answer.values).length ? { values: answer.values } : {}),
+        from: answer.sender,
+        ...(answer.group ? { in: "group chat" } : {}),
+        at: new Date(sentAt * 1000).toISOString(),
+    };
+    const plain = !answer.voided && !answer.uncertain && !answer.superseded;
+    return [
+        `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
+        JSON.stringify(facts, null, 1),
+        "This counts as a text reply from that person, no more. `values` is what they entered.",
+        ...(answer.voided
+            ? ["What this card asked was replaced or withdrawn before they tapped, so it approves nothing. Say so, and close the card with the outcome Replaced."]
+            : answer.uncertain
+                ? ["It's not certain which version of the card they tapped, so the button may have said something else. Check with them before doing anything that matters."]
+                : answer.superseded
+                    ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
+                    : []),
+        record.session
+            ? `Act on it, then show the outcome on the card: clawcards_update with id "${record.cardId}" and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.${plain ? ` ${QUIET_NOTE}` : ""}`
+            : "Act on it, then reply in a message: this card can't be updated.",
+    ].join("\n");
+}
+export const REPEAT_NOTE = "This may be a repeat: an earlier delivery was cut short. If you already acted on it, don't again.";
