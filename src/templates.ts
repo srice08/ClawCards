@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { CardError, cardErrors, cardUrl } from "./card.ts";
+import { hasUnseen } from "./hidden.ts";
 import type { KeyedStore } from "./host.ts";
 
 export type FieldSpec = {
@@ -51,9 +52,6 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const VAR = /^[a-z][a-z0-9_]{0,39}$/i;
 const SLOT = /\{\{\s*([^{}]*?)\s*\}\}/g;
 const ITEM = "item.";
-// Control and format characters, including invisible ones (zero-width space)
-// and the line separators that render as breaks.
-const UNSEEN = /[\p{Cc}\p{Cf}\u0085\u2028\u2029]/u;
 
 const keys = (o: Json) => Object.keys(o);
 const chars = (s: string) => [...s].length;
@@ -198,7 +196,7 @@ function textRuleErrors(rule: unknown, vars: Map<string, Json>): string[] {
   if (typeof rule.includes !== "string" || !rule.includes.trim() || rule.includes.length > MAX_INCLUDES) {
     return [...errors, `text.includes must be text of at most ${MAX_INCLUDES} characters`];
   }
-  if (UNSEEN.test(rule.includes)) errors.push("text.includes has a line break, control or invisible character");
+  if (hasUnseen(rule.includes)) errors.push("text.includes has a line break, control or invisible character");
   // Its slots must always be filled, or it could come out empty and match anything.
   for (const m of rule.includes.matchAll(SLOT)) {
     const v = vars.get(m[1]!);
@@ -229,7 +227,7 @@ function checkItemFields(x: unknown, vars: Map<string, Json>, errors: string[], 
 function cleanText(raw: unknown, spec: FieldSpec, where: string): { ok: true; text: string } | { ok: false; error: string } {
   if (typeof raw !== "string") return { ok: false, error: `${where} must be text` };
   const text = raw.normalize("NFKC");
-  if (UNSEEN.test(text)) return { ok: false, error: `${where} has a line break, control or invisible character` };
+  if (hasUnseen(text)) return { ok: false, error: `${where} has a line break, control or invisible character` };
   if (spec.maxLength !== undefined && chars(text) > spec.maxLength) {
     const hint = spec.description ? `. It's for: ${spec.description}` : "";
     return { ok: false, error: `${where} is ${chars(text)} characters; at most ${spec.maxLength}${hint}` };

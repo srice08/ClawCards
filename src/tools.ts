@@ -11,7 +11,7 @@ import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext,
 import { ImsgError, type Imsg } from "./imsg.ts";
 import type { Outbox } from "./after-reply.ts";
 import { withCardLock } from "./locks.ts";
-import { HIDDEN } from "./hidden.ts";
+import { hasHidden } from "./hidden.ts";
 import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
@@ -87,7 +87,7 @@ function closingFrom(params: unknown): Closing | null | ToolResult<Details> {
   const o = p.outcome as { label?: unknown; tone?: unknown } | undefined;
   if (typeof o !== "object" || o === null) return fail('Closing a card needs an `outcome`, such as {"label": "Approved"}.');
   const label = typeof o.label === "string" ? o.label.trim() : "";
-  if (!label || [...label].length > MAX_OUTCOME || HIDDEN.test(label) || /[\r\n\t]/.test(label)) {
+  if (!label || [...label].length > MAX_OUTCOME || hasHidden(label) || /[\r\n\t]/.test(label)) {
     return fail(`\`outcome.label\` is one or two plain words for what happened, at most ${MAX_OUTCOME} characters.`);
   }
   if (o.tone !== undefined && o.tone !== "good" && o.tone !== "bad") return fail('`outcome.tone` is "good" (the default) or "bad".');
@@ -137,7 +137,7 @@ function leadText(raw: unknown, rule: FilledTextRule | undefined, template: stri
   const text = typeof raw === "string" && raw.trim() ? raw : null;
   if (raw !== undefined && text === null) return fail("`text` is blank: leave it out, or write what they should read.");
   if (text !== null && [...text].length > MAX_TEXT) return fail(`\`text\` is ${[...text].length} characters; at most ${MAX_TEXT}. Shorten it.`);
-  if (text !== null && HIDDEN.test(text)) {
+  if (text !== null && hasHidden(text)) {
     return fail("`text` has a control character or a direction override; use plain text (line breaks are fine).");
   }
   if (!rule) return text;
