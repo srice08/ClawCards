@@ -4,8 +4,9 @@
 The ClawCards app repo (ClawCards-iOS) owns the renderer; this repo carries
 the parts other code needs. They must agree:
 
-- schema/, examples/cards/ and the wire fixtures under examples/tests/fixtures/
-  are byte-identical in both repos;
+- schema/, examples/cards/, the wire fixtures under examples/tests/fixtures/,
+  the card guide (docs/cards.md) and the example scripts are byte-identical in
+  both repos;
 - renderer.json states what the app's Swift code says (renderer version,
   bubble widths and height, actions in the thread, openable URL schemes).
 
@@ -22,7 +23,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SHARED = ["schema", "examples/cards", "examples/tests/fixtures"]
+SHARED = ["schema", "examples/cards", "examples/tests/fixtures", "docs/cards.md", "examples/cardlib.py", "examples/card_loop.py",
+          "examples/check_fit.py", "examples/send_card.py", "examples/validate_card.py", "examples/watch_results.py"]
 
 
 def find_app(argv):
@@ -35,6 +37,8 @@ def find_app(argv):
 
 def files(root, rel):
     base = root / rel
+    if base.is_file():
+        return {rel: base.read_bytes()}
     if not base.is_dir():
         return {}
     return {str(p.relative_to(root)): p.read_bytes() for p in sorted(base.rglob("*"))

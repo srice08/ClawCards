@@ -50,7 +50,7 @@
   }
  ],
  "tint": "#0A84FF",
- "footer": "Lobster · Travel",
+ "footer": "Agent · Travel",
  "expanded": [
   {
    "type": "header",
@@ -128,7 +128,7 @@
      "type": "chips",
      "name": "travelers",
      "options": [
-      "Stephen",
+      "Jordan",
       "Alex",
       "Sam"
      ],

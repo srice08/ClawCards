@@ -11,7 +11,7 @@ match the sending code.
   (JSON Schema). This page explains it; when they disagree, the tests fail.
 - **Validate before sending:** `examples/validate_card.py card.json` prints
   every problem with its path, or `ok` with the packed size.
-- **Check the layout before sending:** `examples/check_fit.py card.json --png out/`
+- **Check the layout before sending, if you can:** `examples/check_fit.py card.json --png out/`
   measures the card with the app's own renderer and shows it to you
   ([Checking the layout](#checking-the-layout)). Line wraps and heights
   can't be worked out from the JSON, so this page gives no pixel budgets.
@@ -645,10 +645,12 @@ it.
 ## Checking the layout
 
 How tall a card is depends on fonts, line wraps and the phone, so measure it
-instead of estimating:
+instead of estimating. This needs the app on an iOS simulator, which takes
+Xcode and the app's source; that isn't public yet. In the app's repo, `make
+fit-sim` installs it. Without it, follow the [style guide](#style-guide):
+`send_card.py` says the layout wasn't checked, and sends anyway.
 
 ```bash
-make fit-sim                                   # once: installs the app on a simulator
 examples/check_fit.py card.json --png out/
 ```
 
@@ -663,7 +665,8 @@ bubble width and prints:
 - notes on how the renderer will treat the card, e.g. that a fourth action
   is hidden in the thread, or that `expanded` has no `expand` action to open
   it;
-- a note for each action label, header title or subtitle that is cut off,
+- a note for each action label, header title or subtitle, or `kv` key or
+  value that is cut off (a long `kv` line wraps instead, so it adds height),
   with the widths it is cut off at. How much fits depends on the letters
   and on how many actions share the bar;
 - with `--png`, light and dark images at iPhone bubble size. Look at them.
@@ -672,9 +675,7 @@ It exits 1 if the card doesn't fit or cuts off text, and 2 if it couldn't
 check (no simulator, or no PNGs when you asked for them). To fix a tall
 card, move the largest body node it names into `expanded`, or shorten the
 text that wraps. To fix cut-off text, shorten it, or move an action out of
-the bar. `--json` prints the
-raw report. Without a simulator (`make fit-sim` needs Xcode), the check can't
-run: `send_card.py` says so and sends anyway.
+the bar. `--json` prints the raw report.
 
 ## Style guide
 

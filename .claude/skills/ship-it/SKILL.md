@@ -6,7 +6,7 @@ description: Take a ClawCards (public repo) change from edit to a ready PR with 
 # Ship it
 
 This is the public repo. The app lives in ClawCards-iOS and owns the
-renderer; Lobster-specific cards and wiring belong in lobster-config.
+renderer. Cards and wiring for one deployment belong in that deployment.
 `docs/plugin-plan.md` has the plan and what's done.
 
 1. **State acceptance criteria** before editing: commands to run or behavior
@@ -15,8 +15,8 @@ renderer; Lobster-specific cards and wiring belong in lobster-config.
    Keep `README.md` and `docs/plugin-plan.md` in step when behavior or
    status changes.
    - **The card format is shared** with ClawCards-iOS: `schema/`,
-     `examples/cards/` and `examples/tests/fixtures/` must stay identical
-     in both repos, and `renderer.json` must say what the app's Swift says.
+     `examples/cards/`, `examples/tests/fixtures/`, `docs/cards.md` and the
+     scripts in `examples/` must stay identical in both repos, and `renderer.json` must say what the app's Swift says.
      Change them in both repos together (`scripts/check-app-sync.py`).
    - **The golden fixtures are frozen** (`CONTRIBUTING.md`): never edit them.
    - **Python is the reference**: `src/card.ts` must write the same wire
