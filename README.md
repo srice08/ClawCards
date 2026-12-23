@@ -11,18 +11,69 @@ then approved, then done).
 
 ## Status
 
-**Early. Nothing here is usable yet.** ClawCards works end to end in private
-testing; this repo is where its public parts are moving:
+**Beta.** The plugin works end to end with the TestFlight build of the app.
+Expect changes between beta releases.
 
-| Part | Where it will live | State |
-|---|---|---|
-| The card format: JSON Schema, card-writing guide, examples, frozen wire fixtures | this repo | Moving here |
-| An OpenClaw plugin: send and update cards, read taps, and a skill that teaches the agent to design cards ([`skills/clawcards`](skills/clawcards/SKILL.md)) | this repo | In progress ([plan](docs/plugin-plan.md)) |
-| The iPhone app that draws cards | App Store | In TestFlight |
+| Part | State |
+|---|---|
+| The card format: JSON Schema, [card-writing guide](docs/cards.md), examples, frozen wire fixtures | This repo |
+| The OpenClaw plugin: sends and updates cards, reads taps, and brings a [skill](skills/clawcards/SKILL.md) that teaches the agent to design cards | This repo, [beta releases](https://github.com/srice08/ClawCards/tags) ([plan](docs/plugin-plan.md)) |
+| The iPhone app that draws cards | TestFlight; not on the App Store yet |
 
-Sending a card needs `imsg send-balloon` (and, for a lead text to another
-chat, `imsg send-rich`) from [openclaw/imsg](https://github.com/openclaw/imsg)
-0.22.0 or later, with its private API bridge running (`imsg launch`).
+## Quickstart
+
+You need:
+
+- a Mac signed in to Messages, running [OpenClaw](https://github.com/openclaw/openclaw)
+  2026.10.4 or later with its iMessage channel set up;
+- [openclaw/imsg](https://github.com/openclaw/imsg) 0.22.0 or later on that
+  Mac, connected to Messages with `imsg launch`;
+- Full Disk Access for whatever runs the gateway (System Settings > Privacy &
+  Security), so it can read the answers;
+- the ClawCards app on the iPhone that receives the cards.
+
+**1. Install the plugin** from a release tag. Pick the newest from the
+[tags](https://github.com/srice08/ClawCards/tags); a branch won't do, since
+only tags carry the compiled code.
+
+```bash
+openclaw plugins install git:github.com/srice08/ClawCards@<tag>
+```
+
+**2. Say which app to send to.** Cards are addressed by the app's Apple Team
+ID. It isn't built into the plugin yet: if you're in the beta and don't have
+it, [open an issue](https://github.com/srice08/ClawCards/issues).
+
+```bash
+openclaw config set plugins.entries.clawcards.config.teamId "<TEAMID>"
+```
+
+If your config has a `plugins.allow` list, `clawcards` must be on it.
+
+**3. Restart and check.** The doctor sends nothing; it says what is missing
+and how to fix it.
+
+```bash
+openclaw gateway restart
+openclaw clawcards doctor
+```
+
+**4. Try it.** In your iMessage conversation with the agent, ask: "Send me a
+test card with two buttons."
+
+### Settings
+
+All under `plugins.entries.clawcards.config`. Only `teamId` is required.
+
+| Setting | What it does |
+|---|---|
+| `teamId` | The app's Apple Team ID. `balloonId` gives the whole balloon id instead. |
+| `owners` | In a group chat, only these people's answers count: phone numbers with country code, or email addresses. Without it, cards with buttons aren't sent to groups. In a direct chat, the person you're talking to can always answer. |
+| `recipients` | Other chats the agent may send cards to, besides the conversation it's in. |
+| `imsgPath` | Where `imsg` is, if it isn't on the gateway's `PATH`. |
+| `chatDbPath` | Messages' database. Default `~/Library/Messages/chat.db`. |
+| `sendTimeoutSeconds`, `pollSeconds` | How long a send may take (30), and how often to look for answers (2). |
+| `pinnedTemplates` | Card templates the agent can use but not change: a list of `{path, sha256}`. |
 
 ## How it works
 
