@@ -128,6 +128,7 @@ def expected_limits(root, schema):
         "Card JSON": f"{cardlib.MAX_CARD_JSON // 1024} KB",
         "Compressed above": f"{cardlib.COMPRESS_ABOVE // 1024} KB",
         "Packed URL": f"{cardlib.MAX_URL // 1024} KB",
+        "Packed answer": f"{cardlib.MAX_ANSWER_URL:,} characters",
         "Bubble height": pt(facts["bubble"]["maxHeight"]),
         "Bubble width": pt(min(facts["bubble"]["widths"])),
         "Actions in the thread": str(facts["threadActionLimit"]),
@@ -308,12 +309,13 @@ def lint_skill(root=ROOT, text=None, manifest=None):
     errors += [f"{SKILL}: never mentions the tool {t}" for t in sorted(tools - named)]
     errors += [f"{SKILL}: mentions {t}, which the plugin doesn't have" for t in sorted(named - tools)]
     answers = (root / "src" / "answers.ts").read_text(encoding="utf-8")
+    notices = (root / "src" / "after-reply.ts").read_text(encoding="utf-8")
     quoted = re.findall(r"`(\[ClawCards\][^`]+)`", text)
     if not quoted:
         errors.append(f"{SKILL}: should quote how an answer starts (`[ClawCards] ...`)")
     for q in quoted:
-        if q.rstrip(" .…") != "[ClawCards]" and q not in answers:
-            errors.append(f"{SKILL}: quotes {q!r}, which src/answers.ts doesn't write")
+        if q.rstrip(" .…") != "[ClawCards]" and q not in answers and q not in notices:
+            errors.append(f"{SKILL}: quotes {q!r}, which neither src/answers.ts nor src/after-reply.ts writes")
     # The sample answer's fields are the ones answerText() writes.
     facts = re.search(r"const facts = \{(.*?)\n  \};", answers, re.S)
     written = set(re.findall(r"(\w+): ", facts.group(1))) if facts else set()

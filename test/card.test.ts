@@ -6,8 +6,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import {
-  canonicalJson, cardErrors, CardError, cardUrl, COMPRESS_ABOVE, decodeCardUrl, DEFLATE,
-  MAX_CARD_JSON, MAX_DECODE_JSON, MAX_DECODE_URL, MAX_URL, PLAIN, renderer,
+  canonicalJson, cardErrors, CardError, cardUrl, COMPRESS_ABOVE, decodeCardUrl, DEFLATE, FIELD_ROOM,
+  largestAnswer, MAX_ANSWER_URL, MAX_CARD_JSON, MAX_DECODE_JSON, MAX_DECODE_URL, MAX_URL, PLAIN, renderer, type Card,
 } from "../src/card.ts";
 
 const root = new URL("../", import.meta.url);
@@ -98,6 +98,8 @@ describe("limits", () => {
     assert.equal(MAX_CARD_JSON, constant("MAX_CARD_JSON"));
     assert.equal(MAX_URL, constant("MAX_URL"));
     assert.equal(COMPRESS_ABOVE, constant("COMPRESS_ABOVE"));
+    assert.equal(MAX_ANSWER_URL, constant("MAX_ANSWER_URL"));
+    assert.equal(FIELD_ROOM, constant("FIELD_ROOM"));
     assert.ok(py.includes("MAX_DECODE_URL = 4 * MAX_URL") && py.includes("MAX_DECODE_JSON = 2 * MAX_CARD_JSON"));
     assert.equal(MAX_DECODE_URL, 4 * MAX_URL);
     assert.equal(MAX_DECODE_JSON, 2 * MAX_CARD_JSON);
@@ -337,6 +339,40 @@ describe("size limits", () => {
   test("the same card compresses under renderer 2", () => {
     const v2 = { ...base, minRenderer: 2, body: [{ type: "text", text: "x".repeat(6000) }] };
     assert.ok(cardUrl(v2).startsWith(DEFLATE));
+  });
+
+  test("leaves room for the biggest answer, as cardlib.py does", () => {
+    const text = (n: number) => ({ type: "text", text: "x".repeat(n) });
+    const ok = { id: "ok", label: "OK", kind: "submit", value: "the-value" };
+    const form = [
+      { type: "field", name: "note", label: "Note" }, { type: "toggle", name: "t" },
+      { type: "chips", name: "many", options: ["one", "two", "three"], multi: true }, { type: "choice", name: "one", options: ["a", "longest"] },
+      { type: "section", children: [{ type: "checklist", name: "list", items: [{ id: "a", label: "A" }, { id: "b/c", label: "B" }] }] },
+    ];
+    const cards = [
+      { ...base, minRenderer: 1, body: [text(3300)], actions: [ok] },
+      { ...base, minRenderer: 1, body: [text(3300)], actions: [{ id: "go", label: "Go", kind: "local", url: "https://example.com" }] },
+      { ...base, minRenderer: 1, body: [text(2700), ...form], actions: [ok] },
+      { ...base, minRenderer: 2, body: [text(2700)], expanded: form, actions: [ok, { id: "more", label: "More", kind: "expand" }] },
+      { ...base, minRenderer: 2, body: [text(24_360)], actions: [ok] },
+      { ...base, minRenderer: 1, body: [{ type: "ring", value: 0.6, label: "a/b" }, { type: "chart", points: [{ label: "x", value: 19.99 }, { label: "y", value: 0.5 }, { label: "z", value: 3 }] }], actions: [ok] },
+    ] as unknown as Card[];
+    const script = "import json,sys; sys.path.insert(0, sys.argv[1]); import cardlib; print(json.dumps([cardlib.largest_answer(c) for c in json.load(sys.stdin)]))";
+    const theirs = JSON.parse(execFileSync("python3", ["-I", "-c", script, new URL("examples/", root).pathname], { input: JSON.stringify(cards) }).toString()) as ([number, number] | null)[];
+    cards.forEach((c, i) => {
+      const ours = largestAnswer(c);
+      assert.equal(ours?.json, theirs[i]?.[0], `card ${i}`);
+      // Compressed sizes differ a little between zlib builds.
+      if (ours) assert.ok(Math.abs(ours.url - theirs[i]![1]) <= 40, `card ${i}: ${ours.url} and ${theirs[i]![1]}`);
+    });
+    // The app writes 0.6 as 0.59999999999999998, 19.99 as 19.989999999999998, and a/b as a\\/b.
+    const plain = canonicalJson({ ...cards[5], result: { actionId: "ok", value: "the-value", values: {}, renderer: 2, at: 1796025600.123456 } });
+    assert.equal(largestAnswer(cards[5]!)!.json - plain.length, 16 + 13 + 1);
+    assert.throws(() => cardUrl(cards[2]), /an answer to this card could be \d+ bytes; a phone can send back 5000/, "it fits as sent, not answered");
+    assert.ok(cardUrl({ ...cards[2], body: [text(2700)] }), "without the inputs it does");
+    assert.ok(cardUrl({ ...cards[2], minRenderer: 2 }), "and compressed it does");
+    assert.throws(() => cardUrl(cards[4]), /an answer to this card could be \d+ bytes of JSON; a phone can send back 24576/);
+    assert.ok(cardUrl(cards[1]), "nothing to answer, so no room needed");
   });
 
   test("anything over the JSON cap is refused before compression", () => {

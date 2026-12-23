@@ -126,7 +126,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
     await watcher.tick();
     await new Promise((r) => setImmediate(r)); // deliveries run on their own
   };
-  return { chat, events, logs, control, stores, tick, restart: (shared = false) => (watcher = make(shared)) };
+  return { chat, events, logs, control, stores, tick, watcher: () => watcher, restart: (shared = false) => (watcher = make(shared)) };
 }
 const factsOf = (e: Event) => JSON.parse(e.text.slice(e.text.indexOf("{"), e.text.lastIndexOf("}") + 1));
 
@@ -227,15 +227,30 @@ describe("which answers count", () => {
     assert.match(reason(row({ ...mine, ownHandle: OWNER, card: card() })), /no answer/, "our own update to the card");
   });
 
-  test("only an action the card offered, before it expires", () => {
+  test("only an action the card offered; one tapped after it expired is marked, and can't use up a real answer", () => {
     for (const actionId of ["pay", "more", "toString", 7, undefined]) assert.match(reason(row({}, { actionId })), /^ignore/, String(actionId));
     assert.match(reason(row({ card: card() })), /no answer/);
     const rec = record({ versions: [cardVersion(card({ exp: T0 }), 0)] });
     const tapped = { ...card({ exp: T0 }), result: { actionId: "yes" } };
     assert.equal(reason(row({ card: tapped }), rec), "accept");
-    assert.match(reason(row({ card: tapped, sentAt: T0 + 1 }), rec), /expired/);
+    const answer = (r: TapRow, from = rec) => {
+      const v = judge(r, from, []);
+      assert.ok(v.kind === "accept");
+      return v.answer;
+    };
+    const onTime = answer(row({ card: tapped }));
+    assert.equal(onTime.expired, undefined);
+    const late = answer(row({ card: tapped, sentAt: T0 + 1 }));
+    assert.deepEqual(late.expired, { onTime: onTime.claim });
+    assert.notEqual(late.claim, onTime.claim);
     // The card's own claim about its expiry isn't used.
-    assert.match(reason(row({ card: { ...tapped, exp: T0 + 999 }, sentAt: T0 + 1 }), rec), /expired/);
+    assert.ok(answer(row({ card: { ...tapped, exp: T0 + 999 }, sentAt: T0 + 1 })).expired);
+    // Nor does a late tap carry what an approval is trusted for.
+    const trusted = record({ versions: [{ ...cardVersion(card({ exp: T0 }), 0), template: "approval", pinned: true, led: true }] });
+    assert.equal(answer(row({ card: tapped }), trusted).pinned, true);
+    const lateTrusted = answer(row({ card: tapped, sentAt: T0 + 1 }), trusted);
+    assert.equal(lateTrusted.pinned, undefined);
+    assert.equal(lateTrusted.followedReply, undefined);
   });
 
   test("the action's label and value come from our record, the inputs by name", () => {
@@ -602,6 +617,72 @@ describe("watcher", () => {
       assert.match(text, new RegExp(why));
       assert.doesNotMatch(text, /NO_REPLY/, why);
     }
+  });
+
+  test("a tap after the card expired tells the agent it approves nothing", async () => {
+    const dated = card({ exp: T0 });
+    const s = setup([record({ versions: [cardVersion(dated, 0)] })]);
+    await s.tick();
+    s.chat.tap({ url: answered(dated, { actionId: "yes" }), at: T0 + 60 });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    const { text } = s.events[0]!;
+    assert.match(text, /^\[ClawCards\] Someone tapped "Book it" on a card you sent, but too late/);
+    assert.doesNotMatch(text, /Someone answered|counts as a text reply|Act on it, then|NO_REPLY/);
+    assert.match(text, /It approves nothing.*Don't act on it/);
+    assert.match(text, /clawcards_update with id "dinner" and the outcome Expired/);
+    assert.equal(factsOf(s.events[0]!).expired, true);
+    assert.equal((await s.stores.cards.lookup("dinner"))!.answered, undefined, "so closing it doesn't tick the row they tapped");
+    // Again, from another phone: once is enough.
+    s.chat.tap({ url: answered(dated, { actionId: "no" }), at: T0 + 90 });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+  });
+
+  test("an answer in time counts whether a late tap is read before it or after", async () => {
+    const dated = card({ exp: T0 });
+    for (const lateFirst of [true, false]) {
+      const s = setup([record({ versions: [cardVersion(dated, 0)] })]);
+      await s.tick();
+      const late = () => s.chat.tap({ url: answered(dated, { actionId: "no" }), at: T0 + 60 });
+      const onTime = () => s.chat.tap({ url: answered(dated, { actionId: "yes" }), at: T0 });
+      for (const tap of lateFirst ? [late, onTime] : [onTime, late]) {
+        tap();
+        await s.tick();
+      }
+      assert.deepEqual(s.events.map((e) => Boolean(factsOf(e).expired)), lateFirst ? [true, false] : [false], String(lateFirst));
+    }
+  });
+
+  test("a void or expired card that can't be updated isn't asked to be closed", async () => {
+    const gone = { status: "unknown", guid: "", session: "" } as const;
+    for (const [rec, at] of [[record({ ...gone, voided: true }), T0], [record({ ...gone, versions: [cardVersion(card({ exp: T0 }), 0)] }), T0 + 60]] as const) {
+      const s = setup([rec]);
+      await s.tick();
+      s.chat.tap({ url: answered(rec.voided ? card() : card({ exp: T0 }), { actionId: "yes" }), at });
+      await s.tick();
+      assert.match(s.events[0]!.text, /approves nothing.*Don't act on it[^]*This card can't be updated\.$/);
+      assert.doesNotMatch(s.events[0]!.text, /clawcards_update|Act on it, then/);
+    }
+  });
+
+  test("tell starts one turn per id, stored first so a restart doesn't lose it", async () => {
+    const s = setup([]);
+    s.control.accept = () => ({ ok: false, error: "busy" });
+    const notice = { text: "[ClawCards] It didn't go.", sessionKey: "agent:main:main", deliveryContext: { channel: "imessage", to: OWNER, threadId: undefined } };
+    assert.equal(await s.watcher().tell("unsent:1", notice), true);
+    assert.equal(await s.watcher().tell("unsent:1", notice), true);
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    assert.ok(s.logs.some((l) => /couldn't tell the agent about a card that didn't go/.test(l)));
+    s.control.accept = () => ({ ok: true });
+    s.control.now += 60_000;
+    s.restart();
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    assert.deepEqual(s.events[1], { text: notice.text, options: { agentId: "main", sessionKey: "agent:main:main", createIfMissing: true, deliveryContext: { channel: "imessage", to: OWNER } } });
+    assert.equal((await s.stores.deliveries.lookup("unsent:1"))!.status, "delivered");
+    assert.equal(await s.watcher().tell("unsent:2", { text: "x", sessionKey: "not-an-agent" }), false);
   });
 
   test("remembers which action was tapped, for closing the card", async () => {
@@ -1031,6 +1112,93 @@ for (const gateway of ["current", "2026.10.4"] as const) test(`end to end on a $
   chat.tap({ url: answered(card(), { actionId: "no" }) });
   await new Promise((r) => setTimeout(r, 1300));
   assert.equal(events.length, 2, "nothing after stop");
+});
+
+describe("end to end: a queued card imsg can't send starts a turn that says so", () => {
+  const sessionKey = "agent:main:dm";
+  /** One gateway: its stores outlive the plugin's registrations, as a config change makes a new one. */
+  function gateway() {
+    const chat = chatDb();
+    const stores = new Map<string, ReturnType<typeof memoryStore>>();
+    const events: Event[] = [];
+    const brokenImsg = join(dir, "imsg-broken");
+    execFileSync("/bin/sh", ["-c", `printf '#!/bin/sh\\necho "error: bridge not running; run imsg launch" >&2\\nexit 1\\n' > "${brokenImsg}" && chmod +x "${brokenImsg}"`]);
+    const register = () => {
+      let factory: ToolFactory | undefined;
+      let service: PluginService | undefined;
+      const hooks: Record<string, (event: object, ctx: object) => unknown> = {};
+      plugin.register({
+        id: "clawcards",
+        pluginConfig: { teamId: TEAM, imsgPath: brokenImsg, chatDbPath: chat.path, pollSeconds: 1 },
+        logger: { info() {}, warn() {}, error() {} },
+        registerTool: (t) => void (factory = t as ToolFactory),
+        registerService: (s) => void (service = s),
+        on: ((name: string, handler: never) => void (hooks[name] = handler)) as PluginApi["on"],
+        runtime: {
+          state: { openKeyedStoreV2: ((o: { namespace: string }) => stores.get(o.namespace) ?? (stores.set(o.namespace, memoryStore()), stores.get(o.namespace))) as never },
+          system: {
+            enqueueSessionEvent: (text, options) => {
+              events.push({ text, options });
+              return { accepted: Promise.resolve({ ok: true }), settled: Promise.resolve({ status: "completed" }) };
+            },
+          },
+        },
+      });
+      return { factory: factory!, service: service!, hooks };
+    };
+    return { stores, events, register };
+  }
+  /** The agent queues a card, and its reply is delivered: 3 s later the card fails. */
+  async function replyWithCard({ factory, hooks }: ReturnType<ReturnType<typeof gateway>["register"]>, runId: string) {
+    const tools = factory({ agentId: "main", sessionKey, requesterSenderId: OWNER, deliveryContext: { channel: "imessage", to: OWNER } }) as AgentTool[];
+    hooks.before_tool_call!({ toolName: "clawcards_send", runId, toolCallId: "c" }, { sessionKey });
+    const sent = await tools.find((t) => t.name === "clawcards_send")!.execute("c", { card: card() });
+    assert.equal((sent.details as { queued?: boolean }).queued, true);
+    hooks.reply_payload_sending!({ kind: "final", payload: { text: "Dinner on Friday?" }, sessionKey, runId }, {});
+    hooks.message_sent!({ success: true, content: "Dinner on Friday?", sessionKey }, {});
+  }
+  const until = async (done: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 200 && !(await done()); i++) await new Promise((r) => setTimeout(r, 50));
+  };
+  const check = (events: Event[]) => {
+    assert.equal(events.length, 1);
+    assert.match(events[0]!.text, /run imsg launch/);
+    assert.deepEqual(events[0]!.options, { agentId: "main", sessionKey, createIfMissing: true, deliveryContext: { channel: "imessage", to: OWNER } });
+  };
+
+  test("told by the watcher that's running, though a config change registered the plugin again meanwhile", async () => {
+    const g = gateway();
+    const first = g.register();
+    await first.service.start();
+    await replyWithCard(first, "R");
+    await first.service.stop!();
+    const second = g.register();
+    await second.service.start();
+    try {
+      await until(() => g.events.length > 0);
+      check(g.events);
+    } finally {
+      await second.service.stop!();
+    }
+  });
+
+  test("with none running then, the next start tells it", async () => {
+    const g = gateway();
+    const first = g.register();
+    await first.service.start();
+    await replyWithCard(first, "S");
+    await first.service.stop!();
+    await until(async () => ((await g.stores.get("answers")?.entries()) ?? []).length > 0);
+    assert.equal(g.events.length, 0);
+    const second = g.register();
+    await second.service.start();
+    try {
+      await until(() => g.events.length > 0);
+      check(g.events);
+    } finally {
+      await second.service.stop!();
+    }
+  });
 });
 
 describe("older gateways", () => {

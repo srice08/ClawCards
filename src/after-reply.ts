@@ -13,15 +13,22 @@
 // if what was delivered names what it requires (an approval's "[CODE]");
 // others expire, unsent. Each item ends one way, sent or expired, under a claim
 // in the gateway's store. Logs name cards by id only: never chats or text.
+//
+// The agent was told its card is queued, so once its reply has been delivered,
+// anything that then doesn't go starts a turn to say so. That turn answers no
+// message, so what it sends goes at once and reports at once: it queues
+// nothing, and can't end up here again. When the reply itself never arrived
+// (none written, stopped, not delivered), its cards are only logged.
 
 import { createHash } from "node:crypto";
 import type { Config } from "./config.ts";
-import type { KeyedStore, PluginLogger } from "./host.ts";
+import type { DeliveryContext, KeyedStore, PluginLogger } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
 import { HIDDEN } from "./hidden.ts";
 import { withCardLock } from "./locks.ts";
 import { keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
 import type { ChatTarget } from "./targets.ts";
+import type { Notice } from "./watcher.ts";
 
 /** How long a batch may wait for its run's reply, from its last item queued. */
 export const QUEUE_TTL_MS = 10 * 60_000;
@@ -41,6 +48,9 @@ type Common = {
   needs?: string;
   /** Unique within the run's batch: "send:<seq>" or "update:<seq>:<n>". */
   key: string;
+  /** Whom to tell, and where their replies go, if it doesn't go. */
+  agentId?: string;
+  deliveryContext?: DeliveryContext;
 };
 export type Item =
   | (Common & { kind: "send" })
@@ -128,12 +138,35 @@ const callKey = (sessionKey: string, toolCallId: string) => `${sessionKey}\u0000
 export const claimKey = (cardId: string, runId: string, itemKey: string) =>
   `flush:${createHash("sha256").update(`${cardId}\u0000${runId}\u0000${itemKey}`).digest("hex").slice(0, 40)}`;
 
+/** Why an item didn't go, for the agent. `maybe`: it may have arrived all the same. */
+type Problem = { item: Item; why: string; maybe?: true };
+
+/** What the agent is told about them. It stands alone, as an answer's text does. */
+export function unsentText(problems: Problem[]): string {
+  const facts = problems.map(({ item, why, maybe }) => ({
+    cardId: item.cardId, card: item.summary, what: item.kind === "send" ? "new card" : "update", why, ...(maybe ? { mayHaveArrived: true } : {}),
+  }));
+  const failed = problems.filter((p) => !p.maybe);
+  const card = failed.some((p) => p.item.kind === "send");
+  const update = failed.some((p) => p.item.kind === "update");
+  return [
+    "[ClawCards] Your reply arrived, but what you queued to go after it didn't all follow.",
+    JSON.stringify({ notSent: facts }, null, 1),
+    ...(card ? ["They never saw the new card. Try it once more now with clawcards_send and the same id: on a turn this started it goes at once, and the result says whether it went."] : []),
+    ...(update ? ["A card whose update didn't go still shows what it did before. Try the update once more now with clawcards_update: on a turn this started it goes at once, and the result says whether it went."] : []),
+    ...(failed.length < problems.length ? ["What may have arrived, don't send again: say what it asked in a message, in case they can't see it."] : []),
+    "If something still doesn't go and your reply didn't already say all they need to answer in words, send one short message that does. Otherwise, if they sent no message in this turn, end it with exactly NO_REPLY and no other text.",
+  ].join("\n");
+}
+
 export type OutboxDeps = {
   config: () => Config | null;
   store: () => KeyedStore<SentCard>;
   claims: () => KeyedStore<{ outcome: "sent" | "expired" }>;
   imsg: () => Imsg;
   logger: PluginLogger;
+  /** Starts a turn to say something didn't go (watcher.ts `tell`); false when it can't. */
+  tell?: (id: string, notice: Notice) => Promise<boolean>;
   now?: () => number;
   timers?: Timers;
 };
@@ -168,9 +201,10 @@ export function createOutbox(deps: OutboxDeps) {
   const claim = (runId: string, item: Item, outcome: "sent" | "expired") =>
     deps.claims().registerIfAbsent(claimKey(item.cardId, runId, item.key), { outcome });
 
-  async function expireItem(runId: string, item: Item, why: string) {
+  /** False when it had already ended another way. */
+  async function expireItem(runId: string, item: Item, why: string): Promise<boolean> {
     try {
-      if (!(await claim(runId, item, "expired"))) return;
+      if (!(await claim(runId, item, "expired"))) return false;
       if (item.kind === "send") {
         await withCardLock(item.cardId, async () => {
           const row = await deps.store().lookup(item.cardId);
@@ -181,6 +215,7 @@ export function createOutbox(deps: OutboxDeps) {
     } catch (e) {
       log.warn(`clawcards: couldn't drop queued ${item.cardId}: ${(e as Error).message}`);
     }
+    return true;
   }
 
   /** Ended: takes nothing more. Stays in `batches` (so the sweep leaves its cards) until `forget`. */
@@ -203,7 +238,8 @@ export function createOutbox(deps: OutboxDeps) {
     }
   }
 
-  async function sendOne(runId: string, item: Item, config: Config) {
+  /** Sends it, or says why it didn't go. Nothing to say when a later change overtook it. */
+  async function sendOne(runId: string, item: Item, config: Config): Promise<Problem | undefined> {
     const store = deps.store();
     const imsg = deps.imsg();
     // Marked only if it required something and the reply named it (settleItems checked).
@@ -211,7 +247,8 @@ export function createOutbox(deps: OutboxDeps) {
     if (item.kind === "send") {
       const row = await store.lookup(item.cardId);
       if (row?.status !== "queued" || row.queue?.key !== item.key || row.queue.runId !== runId) {
-        return log.warn(`clawcards: queued card ${item.cardId} is gone; not sent`);
+        log.warn(`clawcards: queued card ${item.cardId} is gone; not sent`);
+        return { item, why: "its record is gone" };
       }
       const versions = row.versions.map((v, i) => (i === row.versions.length - 1 ? { ...v, ...led } : v));
       const { queue: _q, ...rest } = row;
@@ -221,20 +258,25 @@ export function createOutbox(deps: OutboxDeps) {
       try {
         sent = await imsg.sendBalloon({ target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary });
       } catch (e) {
-        if (e instanceof ImsgError && e.uncertain) await store.register(item.cardId, { ...sending, status: "unknown" });
+        const maybe = e instanceof ImsgError && e.uncertain;
+        log.warn(`clawcards: card ${item.cardId} after the reply failed: ${(e as Error).message}`);
+        if (maybe) await store.register(item.cardId, { ...sending, status: "unknown" });
         else await store.delete(item.cardId);
-        return log.warn(`clawcards: card ${item.cardId} after the reply failed: ${(e as Error).message}`);
+        return { item, why: (e as Error).message, ...(maybe ? { maybe } : {}) };
       }
       await store.register(item.cardId, storable({ ...sending, status: "sent", guid: sent.guid, session: sent.session }));
-      return log.info(`clawcards: sent card ${item.cardId} after the reply`);
+      log.info(`clawcards: sent card ${item.cardId} after the reply`);
+      return;
     }
     // An update: to the card as it stands now.
     const prior = await store.lookup(item.cardId);
     if (prior?.status !== "sent" || !prior.session || !prior.guid) {
-      return log.warn(`clawcards: update to card ${item.cardId} not sent: the card can't be updated now`);
+      log.warn(`clawcards: update to card ${item.cardId} not sent: the card can't be updated now`);
+      return { item, why: "the card can't be updated now" };
     }
     if ((prior.nextVersion ?? 1) !== item.base || (prior.voided && !item.closing)) {
-      return log.info(`clawcards: update to card ${item.cardId} dropped, unsent (the card changed while it waited)`);
+      log.info(`clawcards: update to card ${item.cardId} dropped, unsent (the card changed while it waited)`);
+      return;
     }
     const versions = prior.versions ?? [];
     const last = versions.at(-1);
@@ -252,8 +294,10 @@ export function createOutbox(deps: OutboxDeps) {
         session: prior.session, replaceGuid: prior.guid,
       });
     } catch (e) {
-      if (!(e instanceof ImsgError && e.uncertain)) await store.register(item.cardId, storable({ ...prior, nextVersion: next.nextVersion }));
-      return log.warn(`clawcards: update to card ${item.cardId} after the reply failed: ${(e as Error).message}`);
+      const maybe = e instanceof ImsgError && e.uncertain;
+      log.warn(`clawcards: update to card ${item.cardId} after the reply failed: ${(e as Error).message}`);
+      if (!maybe) await store.register(item.cardId, storable({ ...prior, nextVersion: next.nextVersion }));
+      return { item, why: (e as Error).message, ...(maybe ? { maybe } : {}) };
     }
     await store.register(item.cardId, storable({ ...next, updatedAt: now(), updates: prior.updates + 1 }));
     log.info(`clawcards: updated card ${item.cardId} after the reply`);
@@ -272,22 +316,43 @@ export function createOutbox(deps: OutboxDeps) {
 
   async function settleItems(b: Batch) {
     const config = deps.config();
+    const problems: Problem[] = [];
     const rank = (i: Item) => (i.kind === "send" ? 2 : i.closing ? 0 : 1);
     for (const item of [...b.items].sort((x, y) => rank(x) - rank(y))) {
       if (!config || (item.needs !== undefined && !b.delivered.includes(item.needs))) {
-        await expireItem(b.runId, item, "the reply didn't name it");
+        if (await expireItem(b.runId, item, "the reply didn't name it")) problems.push({ item, why: config ? `your reply didn't include "${item.needs}", which it needs` : "the plugin isn't configured" });
         continue;
       }
       if (item.needs !== undefined && HIDDEN.test(b.delivered)) {
-        await expireItem(b.runId, item, "the reply has hidden characters or a direction override");
+        if (await expireItem(b.runId, item, "the reply has hidden characters or a direction override")) {
+          problems.push({ item, why: "your reply holds an invisible or direction-changing character, which a message asking for this can't" });
+        }
         continue;
       }
       try {
         if (!(await claim(b.runId, item, "sent"))) continue;
-        await withCardLock(item.cardId, () => sendOne(b.runId, item, config));
+        const problem = await withCardLock(item.cardId, () => sendOne(b.runId, item, config));
+        if (problem) problems.push(problem);
       } catch (e) {
+        // The store, before or after the send: it may have gone.
         log.warn(`clawcards: ${item.cardId} after the reply failed: ${(e as Error).message}`);
+        problems.push({ item, why: (e as Error).message, maybe: true });
       }
+    }
+    if (problems.length) await report(b, problems);
+  }
+
+  /** Tells the agent, once a batch, what didn't go. Its reply has been delivered by now. */
+  async function report(b: Batch, problems: Problem[]) {
+    const { agentId, deliveryContext } = problems[0]!.item;
+    const id = `unsent:${createHash("sha256").update(b.runId).digest("hex").slice(0, 40)}`;
+    try {
+      const told = await deps.tell?.(id, {
+        text: unsentText(problems), sessionKey: b.sessionKey, ...(agentId ? { agentId } : {}), ...(deliveryContext ? { deliveryContext } : {}),
+      });
+      if (!told) log.warn("clawcards: no way to tell the agent what didn't go after its reply");
+    } catch (e) {
+      log.warn(`clawcards: couldn't tell the agent what didn't go after its reply: ${(e as Error).message}`);
     }
   }
 

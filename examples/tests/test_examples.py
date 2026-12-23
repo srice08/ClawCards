@@ -285,6 +285,20 @@ class LayoutCheckTests(unittest.TestCase):
                 check_fit.main()
             self.assertEqual(e.exception.code, code)
 
+    def test_a_card_whose_answer_would_not_fit_is_refused(self):
+        def card(n, actions, body=()):
+            return {"v": 2, "minRenderer": 1, "id": "big", "summary": "s",
+                    "body": [{"type": "text", "text": "x" * n}, *body], "actions": actions}
+        ok = [{"id": "ok", "label": "OK", "kind": "confirm"}]
+        field = [{"type": "field", "name": "note", "label": "Note"}]
+        cardlib.card_url(card(3000, ok))
+        with self.assertRaisesRegex(ValueError, r"an answer to this card could be \d+ bytes; a phone can send back 5000"):
+            cardlib.card_url(card(4000, ok))
+        cardlib.card_url(card(4000, []))  # nothing to answer
+        with self.assertRaisesRegex(ValueError, "an answer to this card"):
+            cardlib.card_url(card(3000, ok, field))  # room for what they type
+        self.assertIsNone(cardlib.largest_answer(card(10, [])))
+
     def test_fit_check_validates_before_launching(self):
         card = self.card()
         card["body"][0]["type"] = "headr"

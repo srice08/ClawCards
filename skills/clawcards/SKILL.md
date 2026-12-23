@@ -58,10 +58,11 @@ nothing in a card that you wouldn't put in a text to that chat.
    another chat (`chat`), the card goes at once, with an optional `text` just
    before it.
    Don't wait for the answer; end your turn. If a send fails at once, the
-   result says what reached the chat and what to reply; a queued card that
-   can't go after your reply (the reply didn't name its code, or the send
-   failed) is dropped and only logged, and your reply still holds the code,
-   so typing it works.
+   result says what reached the chat and what to reply. If a queued card or
+   update doesn't go after your reply arrives (the reply didn't name its code,
+   or the send failed), a new turn says so, starting with
+   `[ClawCards] Your reply arrived, but what you queued`, and says what to do.
+   Don't send one marked `mayHaveArrived` again.
 4. **An answer arrives** as a new turn that starts with
    `[ClawCards] Someone answered a card you sent`, followed by the facts:
 
@@ -70,8 +71,12 @@ nothing in a card that you wouldn't put in a text to that chat.
    {"cardId": …, "card": <summary>, "action": {"id", "label", "value"?},
     "template": <name>?, "pinned": true?, "followedReply": true?,
     "values": {<input name>: <value>}?,
-    "from": <sender>, "in": "group chat"?, "at": <time>}
+    "from": <sender>, "in": "group chat"?, "at": <time>, "expired": true?}
    ```
+
+   One that starts with `[ClawCards] Someone tapped` and says **too late** is
+   no answer: the card had expired, so it approves nothing, whatever the button
+   said. Tell them, and ask again with a new card if it still matters.
 
 5. **Act on it**, then **close the card** with `clawcards_update`: its `id` and
    an `outcome`, such as `{"label": "Approved"}`. The card stays as it was, with
@@ -91,7 +96,8 @@ nothing in a card that you wouldn't put in a text to that chat.
 
 When a newer card replaces what an open one asked, don't send a closing card:
 call `clawcards_update` with the old card's `id` and `"void": true`. Nothing is
-sent, and a tap on it no longer counts.
+sent, and a tap on it no longer counts. Do the same with a card whose send
+didn't confirm: it can't be updated, but it may be on their phone.
 
 For live status, call `clawcards_update` each time the state changes, and close
 it when it's done.
@@ -119,7 +125,8 @@ A template is a card you saved with `{{slots}}`, so a shape you send again
   with its description, so say there what belongs. Saving fills the template twice, with every example and
   with only the required ones, and checks both cards: make the `id` slot
   required. A var's text is only text: it can't add slots or nodes.
-- **`ttlMinutes`** makes each filled card expire that long after it's sent.
+- **`ttlMinutes`** makes each filled card expire that long after it's sent:
+  its answer buttons then give way to "Expired", and a later tap approves nothing.
 - **`text`** (`{"required": true, "includes": "[{{code}}]"}`) makes a card from
   the template go only after a reply holding that string once filled (or, to
   another chat, with a lead `text` holding it): an approval card then never
@@ -349,7 +356,7 @@ item of `items`. Unknown fields are refused, so spell them exactly.
 
 | Object | Fields | Notes |
 |---|---|---|
-| card | `v`, `minRenderer`, `id`, `summary`, `tint?`, `footer?`, `exp?`, `body`, `expanded?`, `actions`, `result?` | `tint` is `#RRGGBB`, an accent the app adjusts for contrast. `footer` names the sender, e.g. `Agent · Travel`. `exp` is an expiry in seconds since 1970, after which answers don't count. Never set `result`: the phone sets it. |
+| card | `v`, `minRenderer`, `id`, `summary`, `tint?`, `footer?`, `exp?`, `body`, `expanded?`, `actions`, `result?` | `tint` is `#RRGGBB`, an accent the app adjusts for contrast. `footer` names the sender, e.g. `Agent · Travel`. `exp` is an expiry in seconds since 1970, after which the card takes no answers. Never set `result`: the phone sets it. |
 | action | `id`, `label`, `kind`, `destructive?`, `consequence?`, `value?`, `url?`, `icon?` | `id` is unique in the card. `label` is one or two words. `consequence` is only for `destructive`. `url` is for `local`. `icon` is an SF Symbol. |
 
 Icons are SF Symbol names (`cart.fill`, `printer.fill`); an unknown name draws
@@ -406,6 +413,7 @@ type.
 | Card JSON | 24 KB | Refused before packing. |
 | Compressed above | 3 KB | Larger cards are sent compressed. |
 | Packed URL | 7 KB | The send is refused above this. |
+| Packed answer | 5,000 characters | An answer is the whole card plus what they entered, and Messages sends no more. |
 | Bubble height | 300 pt | Messages caps the bubble in the thread. |
 | Bubble width | 268.67 pt | The narrowest iPhone bubble. |
 | Actions in the thread | 3 | More show only in the full view. |
@@ -433,8 +441,9 @@ The tools can't measure a card's height, so stay well inside the bubble:
   put everything an answer depends on there). That is a fallback, not a
   layout: it costs a tap.
 - The packed size `clawcards_validate` reports is what `clawcards_send` uses;
-  above 7 KB the send is refused. A card that large is too big for the thread
-  anyway: move content to `expanded` or cut it.
+  above 7 KB the send is refused. So is a card with answer buttons whose biggest
+  answer (every option picked, 500 characters in each field) wouldn't fit. Moving
+  content to `expanded` saves nothing here: cut it, or put it in your reply.
 
 ## Style
 

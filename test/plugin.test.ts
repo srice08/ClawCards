@@ -322,7 +322,14 @@ describe("clawcards_validate", () => {
     const card = { ...exampleCard(), minRenderer: 1, body: [{ type: "text", text: "x".repeat(6000) }] };
     const d = await call(load(undefined).tools({}).clawcards_validate, { card });
     assert.equal(d.ok, false);
-    assert.match(String(d.error), /card URL is \d+ bytes.*Move detail into "expanded"/);
+    assert.match(String(d.error), /card URL is \d+ bytes.*Shorten it: detail belongs in your reply/);
+  });
+
+  test("refuses a card no phone could answer, but not one with nothing to answer", async () => {
+    const big = { ...exampleCard(), minRenderer: 1, body: [{ type: "text", text: "x".repeat(4000) }] };
+    const t = load(undefined).tools({}).clawcards_validate;
+    assert.match(String((await call(t, { card: big })).error), /an answer to this card could be \d+ bytes; a phone can send back 5000\. Shorten it/);
+    assert.equal((await call(t, { card: { ...big, actions: [] } })).ok, true);
   });
 });
 
@@ -457,6 +464,22 @@ describe("clawcards_send", () => {
     assert.match(String(d.error), /isn't configured yet.*teamId/);
     assert.match(warnings[0]!, /not configured/);
     assert.equal(calls().length, 0);
+  });
+
+  test("a card whose send didn't confirm can be voided by its agent, but not changed", async () => {
+    const { tools, store } = load(configured);
+    const t = tools(inIMessage());
+    const sent = await withMode("noguid", () => call(t.clawcards_send, { card: exampleCard() }));
+    assert.equal(sent.maybeSent, true);
+    assert.match(String(sent.error), /void this one/);
+    assert.match(String((await call(t.clawcards_update, { card: exampleCard() })).error), /didn't confirm.*void this one/);
+    const other = tools(inIMessage(undefined, "other"));
+    assert.match(String((await call(other.clawcards_update, { id: "dinner-pick", void: true })).error), /another agent/);
+    assert.equal((await store.lookup("dinner-pick") as SentCard).voided, undefined);
+    assert.equal((await call(t.clawcards_update, { id: "dinner-pick", void: true })).voided, true);
+    const row = (await store.lookup("dinner-pick")) as SentCard;
+    assert.equal(row.voided, true);
+    assert.equal(row.status, "unknown", "still not something to update");
   });
 
   test("frees the id when imsg fails, so the agent can retry", async () => {

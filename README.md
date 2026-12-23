@@ -45,7 +45,7 @@ A tap on a card is worth exactly as much as a text reply from the same person
 in the same chat. Who answered comes from the sender and the chat, never from
 anything inside the card's payload. The plugin enforces this: a result
 counts only from the chat the card was sent to, only for a card this agent
-sent, and only once for each version of it.
+sent, only before the card expires, and only once for each version of it.
 
 ## Contributing
 

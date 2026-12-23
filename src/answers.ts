@@ -110,6 +110,13 @@ export type Answer = {
   followedReply?: true;
   /** What the card asked was replaced or withdrawn before this tap. */
   voided?: true;
+  /**
+   * They tapped after the card expired (an app from before it showed that, or
+   * a tap at the last moment). It approves nothing, but their phone shows it as
+   * answered, so the agent has to hear of it. `onTime` is the claim an answer
+   * in time would have made.
+   */
+  expired?: { onTime: string };
 };
 
 export function judge(row: TapRow, record: SentCard | undefined, owners: string[]): Verdict {
@@ -167,7 +174,9 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   if (uncertain && latest?.closed && row.fromMe) return ignore("it's a card we closed, not an answer");
   const offer = version?.offers.find((o) => o.id === result.actionId);
   if (!latest || !version || !offer) return ignore("not an action the card offered");
-  if (version.exp !== undefined && row.sentAt > version.exp) return ignore("answered after the card expired");
+  const expired = version.exp !== undefined && row.sentAt > version.exp;
+  // A guess gets its own claim, so it can't use up a real version's answer.
+  const onTime = `${unconfirmed ? `id:${hash(record.cardId)}` : record.guid}#${uncertain ? `?${print}` : version.n}`;
 
   const given = isObject(result.values) ? result.values : {};
   const values: Record<string, string> = {};
@@ -178,21 +187,25 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
   return {
     kind: "accept",
     answer: {
-      // A guess gets its own claim, so it can't use up a real version's answer.
-      claim: `${unconfirmed ? `id:${hash(record.cardId)}` : record.guid}#${uncertain ? `?${print}` : version.n}`,
+      claim: expired ? `${onTime}!late` : onTime, // nor can one that came too late
       version: version.n, superseded: version !== latest, uncertain, action: offer, values, sender, group,
       // From our record of that version; a guessed version vouches for nothing.
       ...(version.template && !uncertain ? { template: version.template } : {}),
       ...(record.voided ? { voided: true as const } : {}),
-      ...(version.pinned && !uncertain && !record.voided ? { pinned: true as const } : {}),
-      ...(version.led && !uncertain && !record.voided ? { followedReply: true as const } : {}),
+      ...(expired ? { expired: { onTime } } : {}),
+      ...(version.pinned && !uncertain && !record.voided && !expired ? { pinned: true as const } : {}),
+      ...(version.led && !uncertain && !record.voided && !expired ? { followedReply: true as const } : {}),
     },
   };
 }
 
-/** An accepted answer on its way to the agent; kept until it's delivered. */
+/**
+ * Something on its way to the agent, kept until it's delivered: an accepted
+ * answer, or word of a card that didn't go (after-reply.ts).
+ */
 export type Delivery = {
-  tapGuid: string;
+  /** The answer's message; absent when this isn't one. */
+  tapGuid?: string;
   /** "accepted": the gateway has it, and its turn hasn't ended. */
   status: "pending" | "accepted" | "delivered" | "failed";
   /** Tries the gateway refused. */
@@ -235,21 +248,39 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
     from: answer.sender,
     ...(answer.group ? { in: "group chat" } : {}),
     at: new Date(sentAt * 1000).toISOString(),
+    ...(answer.expired ? { expired: true } : {}),
   };
+  const show = `clawcards_update with id "${record.cardId}"`;
   const plain = !answer.voided && !answer.uncertain && !answer.superseded;
+  if (answer.voided || answer.expired) {
+    const old = answer.uncertain || answer.superseded;
+    return [
+      // Not the opening line of an answer, so it can't be taken for one.
+      answer.expired
+        ? `[ClawCards] Someone tapped "${answer.action.label}" on a card you sent, but too late: the card had expired.`
+        : `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
+      JSON.stringify(facts, null, 1),
+      answer.voided
+        ? "What this card asked was replaced or withdrawn before they tapped, so it approves nothing. Don't act on it; say so in a message."
+        : "It approves nothing, whatever the button said. Don't act on it; tell them in a message that it came too late, and if it still matters, ask again with a new card.",
+      !record.session
+        ? "This card can't be updated."
+        : old && !answer.voided
+          ? `They tapped an earlier version, and their phone now shows that one as answered: show how the card stands now, with ${show}.`
+          : `Their phone shows the card as answered, so close it: ${show} and the outcome ${answer.voided ? "Replaced" : 'Expired, with tone "bad"'}.`,
+    ].join("\n");
+  }
   return [
     `[ClawCards] Someone answered a card you sent: they tapped "${answer.action.label}".`,
     JSON.stringify(facts, null, 1),
     "This counts as a text reply from that person, no more. `values` is what they entered.",
-    ...(answer.voided
-      ? ["What this card asked was replaced or withdrawn before they tapped, so it approves nothing. Say so, and close the card with the outcome Replaced."]
-      : answer.uncertain
+    ...(answer.uncertain
       ? ["It's not certain which version of the card they tapped, so the button may have said something else. Check with them before doing anything that matters."]
       : answer.superseded
       ? ["They tapped an earlier version, from before your latest update. Check it still applies before acting."]
       : []),
     record.session
-      ? `Act on it, then show the outcome on the card: clawcards_update with id "${record.cardId}" and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.${plain ? ` ${QUIET_NOTE}` : ""}`
+      ? `Act on it, then show the outcome on the card: ${show} and an outcome, whose label says in one or two words what really happened (Approved, Declined, Failed, or their pick: Fri 1–3 booked) and whose tone is "bad" if it was declined, deleted or failed.${plain ? ` ${QUIET_NOTE}` : ""}`
       : "Act on it, then reply in a message: this card can't be updated.",
   ].join("\n");
 }

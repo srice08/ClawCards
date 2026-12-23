@@ -2,6 +2,7 @@
 // stays the reference; test/card.test.ts holds this file to it with the
 // frozen wire fixtures in examples/tests/fixtures/golden/.
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { pyShow, schemaErrors, type Schema } from "./schema.ts";
@@ -10,6 +11,14 @@ import { pyShow, schemaErrors, type Schema } from "./schema.ts";
 export const MAX_CARD_JSON = 24 * 1024; // bytes of JSON, before compression
 export const MAX_URL = 7 * 1024; // imsg send-balloon refuses above 8 KiB
 export const COMPRESS_ABOVE = 3 * 1024; // renderer v2+ only
+/**
+ * The longest URL a phone can answer with. An answer is the whole card plus a
+ * `result`, sent by the app through Messages, whose limit (MSMessage.url,
+ * 5,000 characters) is lower than imsg's.
+ */
+export const MAX_ANSWER_URL = 5000;
+/** Room left for what someone types into each text field. */
+export const FIELD_ROOM = 500;
 
 export const PLAIN = "data:,";
 export const DEFLATE = "data:application/vnd.lobster.card+deflate;base64,";
@@ -164,16 +173,16 @@ function pyNumber(x: number): string {
   return String(x); // JavaScript's positional form matches Python's in this range
 }
 
-function pyJson(value: unknown): string {
+function pyJson(value: unknown, number = pyNumber): string {
   if (value === null) return "null";
   if (typeof value === "string") return pyString(value);
-  if (typeof value === "number") return pyNumber(value);
+  if (typeof value === "number") return number(value);
   if (typeof value === "boolean") return String(value);
-  if (Array.isArray(value)) return `[${value.map(pyJson).join(",")}]`;
+  if (Array.isArray(value)) return `[${value.map((v) => pyJson(v, number)).join(",")}]`;
   if (isNode(value)) {
     // Written straight from the sorted keys: rebuilding an object would put
     // integer-like keys ("9", "10") first in numeric order, whatever we sorted.
-    return `{${Object.keys(value).sort(byCodePoint).map((k) => `${pyString(k)}:${pyJson(value[k])}`).join(",")}}`;
+    return `{${Object.keys(value).sort(byCodePoint).map((k) => `${pyString(k)}:${pyJson(value[k], number)}`).join(",")}}`;
   }
   throw new CardError(`card: ${typeof value} is not a JSON value`);
 }
@@ -195,7 +204,54 @@ export function canonicalJson(card: unknown): string {
  */
 export function cardUrl(card: unknown): string {
   validateCard(card);
-  return encode(card);
+  const url = encode(card);
+  const answer = largestAnswer(card);
+  if (answer && answer.json > MAX_CARD_JSON) {
+    throw new CardError(`an answer to this card could be ${answer.json} bytes of JSON; a phone can send back ${MAX_CARD_JSON}`);
+  }
+  if (answer && answer.url > MAX_ANSWER_URL) {
+    throw new CardError(`an answer to this card could be ${answer.url} bytes; a phone can send back ${MAX_ANSWER_URL}`);
+  }
+  return url;
+}
+
+/** Text of `n` characters that barely compresses, as the worst anyone types. */
+const noise = (seed: string, n: number) => {
+  const parts = Array.from({ length: Math.floor(n / 32) + 1 }, (_, i) => createHash("sha256").update(`${seed}:${i}`).digest());
+  return Buffer.concat(parts).toString("base64").slice(0, n);
+};
+
+/**
+ * The size of the biggest answer the app could send to `card`, or null when
+ * nothing in it can be answered: the longest action, every option picked, and
+ * FIELD_ROOM characters in each field. The app writes the card's JSON back
+ * longer than ours in two ways, counted here: `/` as `\/`, and fractions with
+ * 17 digits (0.6 as 0.59999999999999998). iOS compresses up to 1% worse than
+ * zlib's best, so a compressed one gets 2%.
+ */
+export function largestAnswer(card: Card): { json: number; url: number } | null {
+  const actions = (card.actions as Node[]).filter((a) => ["confirm", "choice", "submit"].includes(String(a.kind)));
+  if (!actions.length) return null;
+  const longest = (all: unknown[]) => all.map((x) => String(x ?? "")).reduce((a, b) => (b.length > a.length ? b : a), "");
+  const values: Record<string, string> = {};
+  for (const node of [...walkNodes(card.body), ...walkNodes(card.expanded)]) {
+    const name = String(node.name);
+    if (node.type === "chips" || node.type === "choice") {
+      const options = node.options as string[];
+      values[name] = node.multi === true ? options.join(",") : longest(options);
+    } else if (node.type === "checklist") {
+      values[name] = (node.items as Node[]).map((i) => i.id).join(",");
+    } else if (node.type === "toggle") {
+      values[name] = "false";
+    } else if (node.type === "field") {
+      values[name] = noise(name, FIELD_ROOM);
+    }
+  }
+  const result = { actionId: longest(actions.map((a) => a.id)), value: longest(actions.map((a) => a.value)), values, renderer: renderer.rendererVersion, at: 1796025600.123456 };
+  const digits17 = (x: number) => (Number.isInteger(x) ? pyNumber(x) : x.toPrecision(17).replace(/0+$/, ""));
+  const data = Buffer.from(pyJson({ ...card, result }, digits17).replaceAll("/", "\\/"), "utf8");
+  const url = packed(data, card);
+  return { json: data.length, url: url.startsWith(DEFLATE) ? Math.ceil(url.length * 1.02) : url.length };
 }
 
 /** The id of the action a closed card shows as its answer. */
@@ -223,16 +279,19 @@ export function closedCard(sent: Card, label: string, bad: boolean, at: number, 
   return { card: answered, url: encode(answered) };
 }
 
+function packed(data: Buffer, card: Card): string {
+  const minRenderer = typeof card.minRenderer === "number" ? card.minRenderer : 1;
+  return data.length > COMPRESS_ABOVE && minRenderer >= 2
+    ? DEFLATE + deflateRawSync(data, { level: 9 }).toString("base64")
+    : PLAIN + data.toString("base64");
+}
+
 function encode(card: Card): string {
   const data = Buffer.from(canonicalJson(card), "utf8");
   if (data.length > MAX_CARD_JSON) {
     throw new CardError(`card JSON is ${data.length} bytes; the cap is ${MAX_CARD_JSON}`);
   }
-  const minRenderer = typeof card.minRenderer === "number" ? card.minRenderer : 1;
-  const url =
-    data.length > COMPRESS_ABOVE && minRenderer >= 2
-      ? DEFLATE + deflateRawSync(data, { level: 9 }).toString("base64")
-      : PLAIN + data.toString("base64");
+  const url = packed(data, card);
   if (url.length > MAX_URL) throw new CardError(`card URL is ${url.length} bytes; the cap is ${MAX_URL}`);
   return url;
 }
