@@ -254,7 +254,8 @@ const noise = (seed: string, n: number) => {
 export function largestAnswer(card: Card): { json: number; url: number } | null {
   const actions = (card.actions as Node[]).filter((a) => ["confirm", "choice", "submit"].includes(String(a.kind)));
   if (!actions.length) return null;
-  const longest = (all: unknown[]) => all.map((x) => String(x ?? "")).reduce((a, b) => (b.length > a.length ? b : a), "");
+  // By its size as written, as cardlib does: an emoji takes more room than a letter.
+  const longest = (all: unknown[]) => all.map((x) => String(x ?? "")).reduce((a, b) => (pyString(b).length > pyString(a).length ? b : a), "");
   const values: Record<string, string> = {};
   for (const node of [...walkNodes(card.body), ...walkNodes(card.expanded)]) {
     const name = String(node.name);

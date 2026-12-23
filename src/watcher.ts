@@ -66,6 +66,8 @@ export async function storeNotice(deliveries: KeyedStore<Delivery>, id: string, 
 }
 
 const agentOf = (sessionKey: string | undefined) => sessionKey?.match(/^agent:([^:]+):/)?.[1];
+/** What a delivery tells the agent about, for the log. */
+const about = (d: Delivery) => (d.tapGuid === undefined ? "a card that didn't go" : "an answer");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function createWatcher(deps: WatcherDeps) {
@@ -108,7 +110,7 @@ export function createWatcher(deps: WatcherDeps) {
     const reopen = async (claim: string, delivery: Delivery | undefined) => {
       if (delivery?.status !== "pending" && delivery?.status !== "accepted") return;
       if (delivery.turns >= MAX_TURNS) {
-        logger.error(`clawcards: gave up on an answer: none of the agent's ${delivery.turns} turns for it finished`);
+        logger.error(`clawcards: gave up telling the agent about ${about(delivery)}: none of the ${delivery.turns} turns for it finished`);
         await deps.deliveries.register(claim, { ...delivery, status: "failed" });
         return;
       }
@@ -120,7 +122,7 @@ export function createWatcher(deps: WatcherDeps) {
     for (const [claim, other] of elsewhere) {
       void other
         .then(async () => reopen(claim, await deps.deliveries.lookup(claim)))
-        .catch((e) => logger.error(`clawcards: couldn't check on an answer's delivery: ${message(e)}`));
+        .catch((e) => logger.error(`clawcards: couldn't check on a delivery: ${message(e)}`));
     }
   }
 
@@ -272,6 +274,7 @@ export function createWatcher(deps: WatcherDeps) {
    */
   async function deliver(p: Pending): Promise<void> {
     p.busy = true;
+    const what = about(p.delivery);
     const save = async (change: Partial<Delivery>) => {
       p.delivery = { ...p.delivery, ...change };
       await deps.deliveries.register(p.claim, p.delivery);
@@ -282,14 +285,13 @@ export function createWatcher(deps: WatcherDeps) {
         try {
           return await save(change);
         } catch (e) {
-          logger.warn(`clawcards: couldn't record an answer as ${change.status}: ${message(e)}`);
+          logger.warn(`clawcards: couldn't record ${what} as ${change.status}: ${message(e)}`);
           if (i >= tries) return;
           await sleep(5000);
         }
       }
     };
     const { text, agentId, sessionKey, deliveryContext } = p.delivery;
-    const what = p.delivery.tapGuid === undefined ? "a card that didn't go" : "an answer";
     let error: string;
     let refused = true;
     try {
