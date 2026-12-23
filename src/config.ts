@@ -29,6 +29,9 @@ export type ParsedConfig = { ok: true; config: Config } | { ok: false; problems:
 
 const where = "plugins.entries.clawcards.config";
 
+/** A path with a leading ~/ as the home folder. */
+export const expandHome = (path: string) => path.replace(/^~(?=\/)/, () => homedir());
+
 export function parseConfig(raw: Record<string, unknown> | undefined): ParsedConfig {
   const c = raw ?? {};
   const problems: string[] = [];
@@ -83,11 +86,11 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
     ok: true,
     config: {
       balloonId: balloonId!,
-      imsgPath: str("imsgPath") || "imsg",
+      imsgPath: expandHome(str("imsgPath") || "imsg"),
       recipients: (recipients as string[]).map((r) => r.trim()),
       sendTimeoutMs: (timeout as number) * 1000,
       owners: (owners as string[]).map((o) => o.trim()),
-      chatDbPath: (str("chatDbPath") || "~/Library/Messages/chat.db").replace(/^~(?=\/)/, () => homedir()),
+      chatDbPath: expandHome(str("chatDbPath") || "~/Library/Messages/chat.db"),
       pollMs: (poll as number) * 1000,
       pinnedTemplates: (pinned as { path: string; sha256: string }[]).map((t) => ({ path: t.path.trim(), sha256: t.sha256.toLowerCase() })),
     },

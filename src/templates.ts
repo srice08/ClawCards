@@ -6,8 +6,8 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename } from "node:path";
+import { expandHome } from "./config.ts";
 import { CardError, cardErrors, cardUrl } from "./card.ts";
 import { hasUnseen } from "./hidden.ts";
 import type { KeyedStore } from "./host.ts";
@@ -366,7 +366,7 @@ export const pinnedNames = (specs: PinnedSpec[]): Set<string> => new Set(specs.m
 export function loadPinned(specs: PinnedSpec[], warn: (msg: string) => void, read = readFileSync): Map<string, Template> {
   const out = new Map<string, Template>();
   for (const { path, sha256 } of specs) {
-    const file = path.replace(/^~(?=\/)/, () => homedir());
+    const file = expandHome(path);
     let bytes: Buffer;
     try {
       bytes = read(file) as Buffer;
