@@ -338,9 +338,9 @@ item of `items`. Unknown fields are refused, so spell them exactly.
 | `swatches` | `items`, `items[].hex`, `items[].label` | Colors with labels; `hex` is `#RRGGBB`. |
 | `callout` | `text`, `tone?`, `icon?` | A tinted note: a warning, a gap, a tip. |
 | `table` | `columns`, `rows` | Text columns; each row has one string per column. Put it in `expanded`. |
-| `chips` | `name`, `label?`, `options`, `multi?` | Tappable options, one or several. Avoid commas in options. |
+| `chips` | `name`, `label?`, `options`, `multi?` | Tappable options, one or several. Each different, with no commas ("Fri 7 PM"): picks come back joined by them. |
 | `choice` | `name`, `options`, `multi?` | The same control without a label. Prefer `chips`. |
-| `checklist` | `name`, `items`, `items[].id`, `items[].label`, `items[].checked?` | Items to tick. No commas in ids. |
+| `checklist` | `name`, `items`, `items[].id`, `items[].label`, `items[].checked?` | Items to tick. Ids each different, with no commas. |
 | `field` | `name`, `label?`, `input?` | A text field; `label` is the placeholder, `input` a `fieldInput`. For dates and times, say the format in the label. |
 | `toggle` | `name`, `label?` | An on/off switch. |
 | `button` | `action` | Places one of the card's actions inline as a prominent button. |

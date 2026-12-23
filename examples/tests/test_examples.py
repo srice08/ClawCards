@@ -111,6 +111,18 @@ class ExampleTests(unittest.TestCase):
         refused(lambda c: c.update(v=99), "no schema for card v99")
         cardlib.card_url(base)  # and the untouched card still packs
 
+    def test_options_an_answer_cannot_tell_apart_are_refused(self):
+        def errors(*body):
+            return cardlib.rule_errors({"v": 2, "id": "x", "summary": "s", "minRenderer": 2, "actions": [], "body": list(body)})
+        chips = lambda *options: {"type": "chips", "name": "when", "options": list(options), "multi": True}
+        items = lambda *ids: {"type": "checklist", "name": "todo", "items": [{"id": i, "label": "Milk, eggs"} for i in ids]}
+        self.assertEqual(errors(chips("Fri 7 PM", "Sat 8 PM"), items("a", "b")), [])
+        self.assertIn('option "Fri, 7 PM" has a comma', errors(chips("Fri, 7 PM", "Sat"))[0])
+        self.assertEqual(errors(chips("A", "B", "A")), ['card.body: chips "when": option "A" is there more than once'])
+        self.assertEqual(errors(chips("", "A")), ['card.body: chips "when" has an empty option'])
+        self.assertIn('item id "a,b" has a comma', errors(items("a,b", "c"))[0])
+        self.assertIn('item id "a" is there more than once', errors({"type": "section", "children": [items("a", "a")]})[0])
+
     def test_validator_rejects_keywords_it_does_not_implement(self):
         with self.assertRaises(ValueError):
             cardlib.schema_errors({}, {"oneOf": []})
