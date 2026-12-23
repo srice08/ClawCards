@@ -72,6 +72,7 @@ class CheckGuideTests(unittest.TestCase):
 
     def test_limit_drift_fails(self):
         self.broken("| Packed URL | 7 KB |", "| Packed URL | 8 KB |", "'Packed URL' says 8 KB; the code says 7 KB")
+        self.broken("| Packed answer | 5,000 characters |", "| Packed answer | 7,000 characters |", "'Packed answer' says 7,000")
         self.broken("| Bubble height | 300 pt |", "| Bubble height | 320 pt |", "the code says 300 pt")
         self.broken("| Actions in the thread | 3 |", "| Actions in the thread | 4 |", "the code says 3")
 
@@ -163,11 +164,13 @@ class CheckSkillTests(unittest.TestCase):
 
     def test_answer_wording_drift_fails(self):
         self.broken("`[ClawCards] Someone answered a card you sent`", "`[ClawCards] A card was answered`",
-                    "which src/answers.ts doesn't write")
+                    "which neither src/answers.ts nor src/after-reply.ts writes")
+        self.broken("`[ClawCards] Your reply arrived, but what you queued`", "`[ClawCards] Your card didn't go`",
+                    "which neither src/answers.ts nor src/after-reply.ts writes")
 
     def test_sample_answer_fields_fail(self):
         self.broken('"from": <sender>, ', "", "the sample answer shows")
-        self.broken('"at": <time>}', '"at": <time>, "chat": <id>}', "the sample answer shows")
+        self.broken('"expired": true?}', '"expired": true?, "chat": <id>}', "the sample answer shows")
 
     def test_indented_code_is_not_a_table(self):
         # After the catalog, inside the same section: read as a row, it would replace `kv`'s.

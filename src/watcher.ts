@@ -6,7 +6,7 @@
 
 import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
-import type { KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
+import type { DeliveryContext, KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
 import { withCardLock } from "./locks.ts";
 import { current, isStoreKey, storable, type SentCard } from "./store.ts";
 
@@ -50,6 +50,22 @@ export type WatcherDeps = {
 
 type Pending = { claim: string; delivery: Delivery; /** The agent may have seen it already. */ repeat: boolean; dueAt: number; busy: boolean };
 
+/** What `tell` starts a turn with, and where. */
+export type Notice = { text: string; agentId?: string; sessionKey: string; deliveryContext?: DeliveryContext };
+
+/**
+ * Stores what `tell` will say, for the watcher running now or the next to
+ * start. Null when there's no agent to tell; `fresh` is false if it's stored already.
+ */
+export async function storeNotice(deliveries: KeyedStore<Delivery>, id: string, notice: Notice): Promise<{ delivery: Delivery; fresh: boolean } | null> {
+  const { text, sessionKey, deliveryContext } = notice;
+  const agentId = notice.agentId ?? agentOf(sessionKey);
+  if (!agentId) return null;
+  const delivery: Delivery = storable({ status: "pending", attempts: 0, turns: 0, text, agentId, sessionKey, deliveryContext });
+  return { delivery, fresh: await deliveries.registerIfAbsent(id, delivery) };
+}
+
+const agentOf = (sessionKey: string | undefined) => sessionKey?.match(/^agent:([^:]+):/)?.[1];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function createWatcher(deps: WatcherDeps) {
@@ -166,7 +182,7 @@ export function createWatcher(deps: WatcherDeps) {
 
     const { answer } = verdict;
     const sessionKey = record!.sessionKey;
-    const agentId = record!.agentId ?? sessionKey?.match(/^agent:([^:]+):/)?.[1];
+    const agentId = record!.agentId ?? agentOf(sessionKey);
     if (!sessionKey || !agentId) {
       logger.error(`clawcards: card ${record!.cardId} was answered, but it was sent outside an agent session, so no one can be told`);
       return true;
@@ -179,14 +195,19 @@ export function createWatcher(deps: WatcherDeps) {
     // A row can be read again after a restart, when the card's versions have
     // changed: it keeps the claim it first counted for.
     if (!isStoreKey(row.guid)) return true;
+    // Too late, and someone answered in time: that's settled already.
+    if (answer.expired && (await deps.deliveries.lookup(answer.expired.onTime))) {
+      logger.info(`clawcards: ignored an answer (row ${row.rowid}): it came after card ${record!.cardId} expired, and it was already answered`);
+      return true;
+    }
     const counted = await deps.taps.lookup(row.guid);
     if (!counted) await deps.taps.register(row.guid, { claim: answer.claim });
     const claim = counted?.claim ?? answer.claim;
     if (await deps.deliveries.registerIfAbsent(claim, delivery)) {
-      logger.info(`clawcards: card ${record!.cardId} was answered (row ${row.rowid})`);
+      logger.info(`clawcards: card ${record!.cardId} was answered${answer.expired ? " after it expired" : ""} (row ${row.rowid})`);
       pending.set(claim, { claim, delivery, repeat: false, dueAt: 0, busy: false });
       // Not awaited: a slow update to the card mustn't hold up reading taps.
-      if (!answer.uncertain) void remember(record!.cardId, { n: answer.version, actionId: answer.action.id });
+      if (!answer.uncertain && !answer.expired) void remember(record!.cardId, { n: answer.version, actionId: answer.action.id });
     } else if ((await deps.deliveries.lookup(claim))?.tapGuid !== row.guid) {
       logger.info(`clawcards: ignored an answer (row ${row.rowid}): card ${record!.cardId} was already answered`);
     }
@@ -268,6 +289,7 @@ export function createWatcher(deps: WatcherDeps) {
       }
     };
     const { text, agentId, sessionKey, deliveryContext } = p.delivery;
+    const what = p.delivery.tapGuid === undefined ? "a card that didn't go" : "an answer";
     let error: string;
     let refused = true;
     try {
@@ -304,9 +326,9 @@ export function createWatcher(deps: WatcherDeps) {
     const giveUp = attempts >= MAX_ATTEMPTS || p.delivery.turns >= MAX_TURNS;
     const tries = `${attempts} refused, ${p.delivery.turns} turns`;
     if (giveUp) {
-      logger.error(`clawcards: gave up telling the agent about an answer (${tries}): ${error}`);
+      logger.error(`clawcards: gave up telling the agent about ${what} (${tries}): ${error}`);
     } else if (attempts <= 5 || attempts % 12 === 0) {
-      logger.warn(`clawcards: couldn't tell the agent about an answer (${tries}), trying again: ${error}`);
+      logger.warn(`clawcards: couldn't tell the agent about ${what} (${tries}), trying again: ${error}`);
     }
     await record({ attempts, dueAt: p.dueAt, ...(refused ? { tried: p.repeat } : {}), status: giveUp ? "failed" : "pending" }, 2);
     if (giveUp) pending.delete(p.claim);
@@ -370,9 +392,21 @@ export function createWatcher(deps: WatcherDeps) {
     }
   }
 
+  /**
+   * Starts a turn for something other than a tap (a card that didn't go). It's
+   * stored first, like an answer, so a restart or a busy gateway doesn't lose
+   * it. `id` tells it once. False when there's no agent to tell.
+   */
+  async function tell(id: string, notice: Notice): Promise<boolean> {
+    const stored = await storeNotice(deps.deliveries, id, notice);
+    if (stored?.fresh) pending.set(id, { claim: id, delivery: stored.delivery, repeat: false, dueAt: 0, busy: false });
+    return stored !== null;
+  }
+
   return {
     tick,
     isTap,
+    tell,
     start(): void {
       stopped = false;
       running = tick().finally(schedule);

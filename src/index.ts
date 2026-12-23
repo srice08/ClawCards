@@ -11,13 +11,18 @@ import { createImsg, type Imsg } from "./imsg.ts";
 import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
 import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
-import { createWatcher } from "./watcher.ts";
+import { createWatcher, storeNotice, type Notice } from "./watcher.ts";
 import { CLAIMS, createOutbox } from "./after-reply.ts";
 
 export const PLUGIN_ID = "clawcards";
 
 /** Outlives one registration: a config change registers the plugin again. */
 const inFlight = new Map<string, Promise<void>>();
+/**
+ * The watcher running now, whichever registration started it: a card queued
+ * under one registration can fail after the next has taken over.
+ */
+let listening: ReturnType<typeof createWatcher> | undefined;
 
 const plugin = {
   id: PLUGIN_ID,
@@ -50,6 +55,7 @@ const plugin = {
       if (!parsed.ok) throw new Error("unreachable: tools check the config first");
       return (imsg ??= createImsg({ path: parsed.config.imsgPath, timeoutMs: parsed.config.sendTimeoutMs }));
     };
+    let watcher: ReturnType<typeof createWatcher> | undefined;
     const outbox = full
       ? createOutbox({
         config: () => (parsed.ok ? parsed.config : null),
@@ -57,6 +63,10 @@ const plugin = {
         claims: () => (claims ??= openStore(api.runtime.state, CLAIMS)),
         imsg: imsgFor,
         logger: api.logger,
+        // Between two registrations nothing listens: the next start delivers it.
+        tell: async (id: string, notice: Notice) => listening
+          ? listening.tell(id, notice)
+          : answers() && (await storeNotice(openStore<Delivery>(api.runtime.state, DELIVERIES), id, notice)) !== null,
       })
       : undefined;
     api.registerTool(
@@ -107,13 +117,17 @@ const plugin = {
     const sentHooked = hook("message_sent", () => api.on("message_sent", safe((e, c) => outbox!.messageSent(e, c))));
     if (replyHooked && sentHooked) hook("before_tool_call", () => api.on("before_tool_call", safe((e, c) => outbox!.beforeToolCall(e, c))));
 
-    let watcher: ReturnType<typeof createWatcher> | undefined;
     let sweeper: ReturnType<typeof setInterval> | undefined;
+    const quiet = async () => {
+      const old = watcher;
+      watcher = undefined;
+      if (listening === old) listening = undefined;
+      await old?.stop();
+    };
     api.registerService({
       id: "clawcards-answers",
       async start() {
-        await watcher?.stop();
-        watcher = undefined;
+        await quiet();
         clearInterval(sweeper);
         sweeper = setInterval(() => void outbox!.sweep().catch((e) => api.logger.warn(`clawcards: sweep failed: ${(e as Error).message}`)), 60_000);
         sweeper.unref?.();
@@ -135,13 +149,13 @@ const plugin = {
           sendingMs: sendingMs(config),
           inFlight,
         });
+        listening = watcher;
         watcher.start();
       },
       async stop() {
         clearInterval(sweeper);
         sweeper = undefined;
-        await watcher?.stop();
-        watcher = undefined;
+        await quiet();
       },
     });
 

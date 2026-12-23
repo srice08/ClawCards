@@ -18,8 +18,10 @@ Environment:
                          (default: the first booted one with the app installed)
 """
 import base64
+import hashlib
 import zlib
 import json
+import math
 import os
 import plistlib
 import re
@@ -34,6 +36,10 @@ from pathlib import Path
 MAX_CARD_JSON = 24 * 1024      # before compression
 MAX_URL = 7 * 1024             # imsg send-balloon refuses above 8 KiB
 COMPRESS_ABOVE = 3 * 1024      # renderer v2+ only
+# An answer is the whole card plus a `result`, sent by the app through
+# Messages, whose limit (MSMessage.url, 5,000 characters) is lower than imsg's.
+MAX_ANSWER_URL = 5000
+FIELD_ROOM = 500               # characters left for typing in each text field
 PLAIN = "data:,"
 DEFLATE = "data:application/vnd.lobster.card+deflate;base64,"
 APP_NAME = "ClawCards"
@@ -179,6 +185,63 @@ def validate_card(card):
         raise ValueError("card does not match its schema:\n  " + "\n  ".join(errors[:5]) + more)
 
 
+def _noise(seed, n):
+    """Text of `n` characters that barely compresses, as the worst anyone types."""
+    raw = b"".join(hashlib.sha256(f"{seed}:{i}".encode()).digest() for i in range(n // 32 + 1))
+    return base64.b64encode(raw).decode()[:n]
+
+
+def largest_answer(card):
+    """(JSON bytes, URL bytes) of the biggest answer the app could send to `card`; None if it has nothing to answer.
+
+    That's the longest action, every option picked, and FIELD_ROOM characters
+    in each field. The app writes the card's JSON back longer than ours in two
+    ways, counted here: `/` as `\\/`, and fractions with 17 digits (0.6 as
+    0.59999999999999998). iOS compresses up to 1% worse than zlib's best, so a
+    compressed one gets 2%.
+    """
+    actions = [a for a in card["actions"] if a["kind"] in ("confirm", "choice", "submit")]
+    if not actions:
+        return None
+    values = {}
+    for node in [*_walk_nodes(card["body"]), *_walk_nodes(card.get("expanded"))]:
+        kind = node["type"]
+        if kind in ("chips", "choice"):
+            values[node["name"]] = ",".join(node["options"]) if node.get("multi") else max(node["options"], key=len, default="")
+        elif kind == "checklist":
+            values[node["name"]] = ",".join(i["id"] for i in node["items"])
+        elif kind == "toggle":
+            values[node["name"]] = "false"
+        elif kind == "field":
+            values[node["name"]] = _noise(node["name"], FIELD_ROOM)
+    result = {"actionId": max((a["id"] for a in actions), key=len), "value": max((a.get("value") or "" for a in actions), key=len),
+              "values": values, "renderer": 2, "at": 1796025600.123456}
+    data = _wire_json(_digits17({**card, "result": result})).replace(b"/", b"\\/")
+    data = re.sub(rb'"\\u0000([^"]*)"', rb"\1", data)
+    url = _pack(data, card)
+    return len(data), math.ceil(len(url) * 1.02) if url.startswith(DEFLATE) else len(url)
+
+
+def _digits17(x):
+    """`x` with its fractions as marked strings of 17 digits: json.dumps can't be told how to write a float."""
+    if isinstance(x, float) and not x.is_integer():
+        return f"\0{x:.17g}"
+    if isinstance(x, dict):
+        return {k: _digits17(v) for k, v in x.items()}
+    return [_digits17(v) for v in x] if isinstance(x, list) else x
+
+
+def _wire_json(card):
+    return json.dumps(card, separators=(",", ":"), sort_keys=True).encode()
+
+
+def _pack(data, card):
+    if len(data) > COMPRESS_ABOVE and card.get("minRenderer", 1) >= 2:
+        co = zlib.compressobj(9, zlib.DEFLATED, -15)
+        return DEFLATE + base64.b64encode(co.compress(data) + co.flush()).decode()
+    return PLAIN + base64.b64encode(data).decode()
+
+
 def card_url(card):
     """`data:,<base64 JSON>`, or raw-DEFLATE for large v2 cards (as the app's CardCodec).
 
@@ -186,16 +249,17 @@ def card_url(card):
     decodes leniently, so a typo sent here would arrive as a silent hole.
     """
     validate_card(card)
-    data =json.dumps(card, separators=(",", ":"), sort_keys=True).encode()
+    data = _wire_json(card)
     if len(data) > MAX_CARD_JSON:
         raise ValueError(f"card JSON is {len(data)} bytes; the cap is {MAX_CARD_JSON}")
-    if len(data) > COMPRESS_ABOVE and card.get("minRenderer", 1) >= 2:
-        co = zlib.compressobj(9, zlib.DEFLATED, -15)
-        url = DEFLATE + base64.b64encode(co.compress(data) + co.flush()).decode()
-    else:
-        url = PLAIN + base64.b64encode(data).decode()
+    url = _pack(data, card)
     if len(url) > MAX_URL:
         raise ValueError(f"card URL is {len(url)} bytes; the cap is {MAX_URL}")
+    json_size, url_size = largest_answer(card) or (0, 0)
+    if json_size > MAX_CARD_JSON:
+        raise ValueError(f"an answer to this card could be {json_size} bytes of JSON; a phone can send back {MAX_CARD_JSON}")
+    if url_size > MAX_ANSWER_URL:
+        raise ValueError(f"an answer to this card could be {url_size} bytes; a phone can send back {MAX_ANSWER_URL}")
     return url
 
 

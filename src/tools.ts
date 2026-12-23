@@ -113,7 +113,7 @@ function pack(card: unknown): { url: string; card: Card } | ToolResult<Details> 
   try {
     return { url: cardUrl(card), card: card as Card };
   } catch (e) {
-    if (e instanceof CardError) return fail(`${e.message}. Move detail into "expanded", or shorten it.`);
+    if (e instanceof CardError) return fail(`${e.message}. Shorten it: detail belongs in your reply, and "expanded" counts too.`);
     throw e;
   }
 }
@@ -165,6 +165,9 @@ function replyRoute(ctx: ToolContext): DeliveryContext {
   return { channel, to, accountId, threadId };
 }
 
+/** Whom to tell if what this turn queues doesn't go. */
+const whom = (ctx: ToolContext) => ({ ...(ctx.agentId !== undefined ? { agentId: ctx.agentId } : {}), deliveryContext: replyRoute(ctx) });
+
 /** Why a card's buttons would do nothing, if they would. */
 function deadButtons(card: { chatKey: string; sessionKey?: string }, version: CardVersion, config: Config, answers: boolean): string | null {
   if (!version.offers.length) return null;
@@ -206,14 +209,16 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   /**
    * A line naming the pinned cards still waiting for an answer in this chat, for
    * the agent to void if the one it's sending replaces them. Never voided here:
-   * more than one can be open on purpose.
+   * more than one can be open on purpose. One whose send didn't confirm counts:
+   * it may be on their phone.
    */
   async function stillOpen(ctx: ToolContext, chatKey: string, made: Made, id: string): Promise<string> {
-    if (!made.pinned) return "";
+    if (!made.pinned || !deps.config) return "";
+    const config = deps.config;
     const t = now() / 1000;
-    const open = (await deps.store().entries()).map((e) => e.value).filter((c) => {
+    const open = (await deps.store().entries()).map((e) => asOfNow(e.value, config)!).filter((c) => {
       const last = c.versions?.at(-1);
-      return c.cardId !== id && c.status === "sent" && !c.voided && c.chatKey === chatKey && c.origin?.pinned
+      return c.cardId !== id && (c.status === "sent" || c.status === "unknown") && !c.voided && c.chatKey === chatKey && c.origin?.pinned
         && (c.agentId ?? null) === (ctx.agentId ?? null)
         && !!last?.offers.length && c.answered?.n !== last.n && (last.exp === undefined || last.exp > t);
     });
@@ -340,7 +345,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             if (!reserved) return fail(idTaken(card.id, asOfNow(await deps.store().lookup(card.id), config)));
             const needs = rule?.includes;
             if (!outbox.queue(runId, ctx.sessionKey!, {
-              kind: "send", key: itemKey, cardId: card.id, target, url: packed.url, summary: card.summary,
+              kind: "send", key: itemKey, cardId: card.id, target, url: packed.url, summary: card.summary, ...whom(ctx),
               ...(needs !== undefined ? { needs } : {}),
             })) {
               await deps.store().delete(card.id);
@@ -449,7 +454,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             // It may have arrived: keep the id so a retry can't send it twice.
             await store.register(card.id, record("unknown"));
             return fail(
-              `${e.message}. Don't send it again with id "${card.id}": if it didn't arrive, send it as a new card with a new id.` +
+              `${e.message}. Don't send it again with id "${card.id}": if it didn't arrive, send it as a new card with a new id, and void this one (clawcards_update with \`id\` and \`void\`: true) so only the new one counts.` +
                 (text === null ? "" : " The text was sent, so don't repeat it."),
               { maybeSent: true, ...(text === null ? {} : { textSent: true }) },
             );
@@ -556,16 +561,18 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             return fail(`Card "${card.id}" hasn't gone yet: it's queued to go after your reply, and can't be changed before then. Leave it, or update it in a later turn.`);
           }
           if (prior.status === "sending") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
-          if (prior.status === "unknown") {
-            return fail(`Card "${card.id}" can't be updated: its send didn't confirm, so there's nothing to replace. Send a new card with a new id.`);
-          }
           // Fail closed: a missing agent id on either side matches only another missing one.
           if ((prior.agentId ?? null) !== (ctx.agentId ?? null)) {
             return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
           }
+          // Before the next check: a card whose send didn't confirm may have
+          // arrived, and then it can be answered.
           if (closing?.void) {
             await store.register(card.id, storable({ ...prior, voided: true }));
             return result(`Card "${card.id}" is void: nothing was sent, and a tap on it now approves nothing.`, { ok: true, cardId: card.id, voided: true });
+          }
+          if (prior.status === "unknown") {
+            return fail(`Card "${card.id}" can't be updated: its send didn't confirm, so there's nothing to replace. Send a new card with a new id, and void this one (\`id\` and \`void\`: true) in case it arrived.`);
           }
           if (!prior.session || !prior.guid) return fail(`Card "${card.id}" can't be updated in place: imsg didn't return its session.`);
           // A template whose text must name something (an approval's code) can't
@@ -629,7 +636,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             // Recorded only when it goes, so one that never goes leaves the card as he sees it.
             const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
             if (!deps.outbox.queue(runId, ctx.sessionKey!, {
-              kind: "update", cardId: card.id, target, url, summary: card.summary,
+              kind: "update", cardId: card.id, target, url, summary: card.summary, ...whom(ctx),
               version, closing: version.offers.length === 0, base: number, ...(keep ? { card } : base ? { card: base } : {}), ...(needs !== undefined ? { needs } : {}),
             })) {
               return fail("Your reply is already going out, so this update can't follow it. Make it in a later turn.");

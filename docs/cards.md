@@ -123,7 +123,7 @@ item in `items`. Unknown fields are refused, so spell them exactly.
 | `summary` | string | yes | Plain-text fallback: notifications, transcript label, phones without the app. |
 | `tint` | string | | `#RRGGBB`. Colors accents only; the renderer adjusts it for contrast. |
 | `footer` | string | | Who sent the card, e.g. `Agent · Travel`. Drawn in the tinted strip across the card's top (the name is kept for compatibility). |
-| `exp` | number | | Expiry, seconds since 1970. Ignore results after it. |
+| `exp` | number | | Expiry, seconds since 1970. From then on the app takes no answers; ignore results after it. |
 | `body` | [node] | yes | Nodes shown in the thread. |
 | `expanded` | [node] | | Nodes for the full-screen view. Without it, the full view shows `body`. |
 | `actions` | [action] | yes | Buttons. May be empty for a status card. |
@@ -566,6 +566,9 @@ How the renderer draws them:
 - With two or more buttons, the bar drops icons: keep labels short.
 - Once answered, the card shows the answer instead of the bar, and no
   further taps are sent.
+- Once expired (`exp`), an unanswered card says **Expired** in place of its
+  answer buttons and sends no answers; `local` and `expand` still work. Apps
+  from before this keep the buttons, so check the time a result was sent.
 - A `local` link opens by way of the ClawCards app: Messages lets an
   iMessage app open only its own app, so the phone shows ClawCards for a
   moment, then the link's app (Safari, Maps, the phone, or an app that
@@ -599,7 +602,8 @@ A tap on a round-trip action comes back as an update to the card, with a
 sender. Decide who answered from the sender handle and chat that `chat.db`
 reports, never from anything in the card. Count a result only if it
 answers a card you sent (by message guid), once for each version of the
-card, and before `exp`.
+card, and before `exp`. Tell someone who tapped too late: their phone shows
+the card as answered.
 
 ## Updating a card in place
 
@@ -624,6 +628,7 @@ and to show the outcome after an answer.
 | Card JSON | 24 KB | Refused before packing. |
 | Compressed above | 3 KB | Larger cards (with `minRenderer` 2) are sent DEFLATE-compressed. |
 | Packed URL | 7 KB | `imsg send-balloon` refuses larger. |
+| Packed answer | 5,000 characters | An answer is the whole card plus its `result`, and Messages sends no longer URL. A card whose biggest answer could be longer is refused, counting every option picked and 500 characters in each field. |
 | Bubble height | 300 pt | Messages caps the bubble in the thread. |
 | Bubble width | 268.67 pt | The narrowest iPhone bubble measured. |
 | Actions in the thread | 3 | More only show in the full view. |

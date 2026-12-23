@@ -23,7 +23,7 @@ const here: ToolContext = { agentId: "main", sessionKey: SESSION, requesterSende
 const withRule = () => ({ ...approval(), text: { required: true, includes: "[{{code}}]" } });
 const vars = { code: "K7QM", summary: "Synthetic Air: 1 change", changes: [{ what: "SY 101", change: "9:40 → 10:15" }] };
 
-function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
+function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = {}) {
   let clock = 1_000_000;
   const pending: { at: number; fn: () => void; live: boolean }[] = [];
   const timers: Timers = {
@@ -65,7 +65,11 @@ function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
   const logs: string[] = [];
   const logger = { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m), error: (m: string) => logs.push(m) };
   const config = (parseConfig({ teamId: "ABCDE12345" }) as { ok: true; config: Config }).config;
-  const outbox = createOutbox({ config: () => config, store: () => store, claims: () => claims, imsg: () => imsg as never, logger, now: () => clock, timers });
+  const told: { id: string; text: string; sessionKey: string; agentId?: string }[] = [];
+  const outbox = createOutbox({
+    config: () => config, store: () => store, claims: () => claims, imsg: () => imsg as never, logger, now: () => clock, timers,
+    ...(opts.tell === false ? {} : { tell: async (id, notice) => (told.push({ id, ...notice }), true) }),
+  });
   const factory = createToolFactory({
     config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map([["approval", withRule()]]),
     reserved: () => new Set(["approval"]), imsg: () => imsg as never, chatGuid: async () => null, logger, answers: () => true,
@@ -87,7 +91,7 @@ function world(opts: { failBalloon?: "definite" | "uncertain" } = {}) {
   };
   const reply = (run: string, text: string) => outbox.replyPayload({ kind: "final", payload: { text }, sessionKey: SESSION, runId: run }, {});
   const delivered = (content: string, success = true, session = SESSION) => outbox.messageSent({ success, content, sessionKey: session }, {});
-  return { tools, advance, store, claims, sent, cards, logs, outbox, call, start, reply, delivered, now: () => clock };
+  return { tools, advance, store, claims, sent, cards, logs, told, opts, outbox, call, start, reply, delivered, now: () => clock };
 }
 
 beforeEach(() => resetAfterReply());
@@ -198,6 +202,103 @@ describe("the card after the reply", () => {
       const row = await w.store.lookup("approval-K7QM");
       assert.equal(row?.status, mode === "definite" ? undefined : "unknown", mode);
     }
+  });
+
+  const notSent = (text: string) => JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)).notSent;
+
+  test("the agent is told when what it queued doesn't follow its delivered reply", async () => {
+    for (const mode of ["definite", "uncertain"] as const) {
+      resetAfterReply();
+      const w = world({ failBalloon: mode });
+      await w.call("R1", "clawcards_send", { card: exampleCard() });
+      w.reply("R1", "Three places.");
+      w.delivered("Three places.");
+      await w.advance(AFTER_REPLY_MS);
+      assert.equal(w.told.length, 1, mode);
+      const { text, sessionKey, agentId } = w.told[0]!;
+      assert.deepEqual([sessionKey, agentId], [SESSION, "main"]);
+      assert.deepEqual(notSent(text), [{ cardId: "dinner-pick", card: exampleCard().summary, what: "new card", why: "imsg failed", ...(mode === "uncertain" ? { mayHaveArrived: true } : {}) }]);
+      assert.equal(/Try it once more/.test(text), mode === "definite", "one that may have arrived isn't sent twice");
+      assert.equal(/don't send again/.test(text), mode === "uncertain");
+      assert.match(text, /if they sent no message in this turn, end it with exactly NO_REPLY/);
+    }
+  });
+
+  test("told so, it can send the same card at once, and hears at once if that fails too", async () => {
+    const w = world({ failBalloon: "definite" });
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    w.reply("R1", "Three places.");
+    w.delivered("Three places.");
+    await w.advance(AFTER_REPLY_MS);
+    // The turn the notice starts answers no message, so nothing in it queues.
+    const { requesterSenderId: _, ...woken } = here;
+    const again = await w.call("R2", "clawcards_send", { card: exampleCard() }, woken);
+    assert.equal(again.ok, false);
+    assert.match(String(again.error), /imsg failed/);
+    await w.advance(QUEUE_TTL_MS);
+    assert.equal(w.told.length, 1, "so it can't go round again");
+    delete w.opts.failBalloon;
+    assert.equal((await w.call("R3", "clawcards_send", { card: exampleCard() }, woken)).ok, true);
+  });
+
+  test("the agent is told when its reply left out the code, or hid something", async () => {
+    for (const [said, why] of [["All set.", /didn't include "\[K7QM\]"/], ["[K7QM]\u202E", /invisible or direction-changing/]] as const) {
+      resetAfterReply();
+      const w = world();
+      await w.call("R1", "clawcards_send", { template: "approval", vars });
+      w.reply("R1", said);
+      w.delivered(said);
+      await w.advance(AFTER_REPLY_MS);
+      assert.equal(w.sent.length, 0);
+      assert.match(notSent(w.told[0]!.text)[0].why, why);
+    }
+  });
+
+  test("an update that fails after the reply is told too, and one overtaken by a later change isn't", async () => {
+    const w = world();
+    const { requesterSenderId: _, ...woken } = here;
+    const plain = { ...exampleCard(), body: exampleCard().body.filter((n: { type: string }) => n.type !== "chips") };
+    await w.call("R0", "clawcards_send", { card: plain }, woken);
+    w.opts.failBalloon = "definite";
+    const closing = await w.call("R1", "clawcards_update", { id: "dinner-pick", outcome: { label: "Booked" } });
+    assert.equal(closing.queued, true, JSON.stringify(closing));
+    w.reply("R1", "Booked it.");
+    w.delivered("Booked it.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(notSent(w.told[0]!.text)[0].what, "update");
+    assert.match(w.told[0]!.text, /still shows what it did before.*clawcards_update/);
+    delete w.opts.failBalloon;
+    assert.equal((await w.call("R2", "clawcards_update", { card: { ...plain, footer: "Agent · New" } })).queued, true);
+    await w.call("R3", "clawcards_update", { id: "dinner-pick", void: true }, woken);
+    w.reply("R2", "Here it is again.");
+    w.delivered("Here it is again.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(w.told.length, 1);
+  });
+
+  test("nothing is told when the card went, or when the reply never arrived", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    w.reply("R1", "Three places.");
+    w.delivered("Three places.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.equal(w.sent.length, 1);
+    await w.call("R2", "clawcards_send", { card: { ...exampleCard(), id: "none" } });
+    await w.advance(QUEUE_TTL_MS);
+    await w.call("R3", "clawcards_send", { card: { ...exampleCard(), id: "failed" } });
+    w.reply("R3", "Three more.");
+    w.delivered("Three more.", false);
+    await w.advance(QUEUE_TTL_MS);
+    assert.deepEqual(w.told, []);
+  });
+
+  test("with no way to tell the agent, it's logged", async () => {
+    const w = world({ failBalloon: "definite", tell: false });
+    await w.call("R1", "clawcards_send", { card: exampleCard() });
+    w.reply("R1", "Three places.");
+    w.delivered("Three places.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.ok(w.logs.some((l) => /no way to tell the agent/.test(l)));
   });
 
   test("the sweep retires a card left queued by a restart, and a claimed item ends only one way", async () => {
@@ -794,6 +895,21 @@ describe("closing a card with its outcome", () => {
     await v.store.register("approval-OLD1", { ...row, cardId: "approval-OLD1", versions: [{ ...row.versions[0]!, exp: 1 }] });
     v.outbox.beforeToolCall({ toolName: "clawcards_send", runId: "R9", toolCallId: "z" }, { sessionKey: SESSION });
     assert.doesNotMatch((await v.tools().clawcards_send!.execute("z", next("Q7DN"))).content[0]!.text, /Still open/, "nor answered or expired ones");
+  });
+
+  test("a pinned card whose send didn't confirm counts as open: it may be on their phone", async () => {
+    const w = await open();
+    const row = (await w.store.lookup(id))!;
+    for (const status of ["unknown", "sending"] as const) {
+      resetAfterReply();
+      // "sending" for longer than a send can take: the gateway stopped in the middle.
+      await w.store.register(id, { ...row, status, guid: "", session: "", sentAt: 0 });
+      w.outbox.beforeToolCall({ toolName: "clawcards_send", runId: `U-${status}`, toolCallId: status }, { sessionKey: SESSION });
+      const code = status === "unknown" ? "Q7DN" : "R4XH";
+      const sent = await w.tools().clawcards_send!.execute(status, { template: "approval", vars: { ...vars, code } });
+      assert.match(sent.content[0]!.text, /Still open here: approval-K7QM\. If this replaces it, void it/, status);
+    }
+    assert.equal((await w.call("WAKE", "clawcards_update", { id, void: true }, woken)).voided, true);
   });
 
   test("an answer naming our own outcome is never counted, even if the content differs", async () => {

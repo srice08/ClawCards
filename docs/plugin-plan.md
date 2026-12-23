@@ -53,7 +53,10 @@ chat the person it was sent to can answer; in a group, only handles in
 `owners`. One answer counts **per version** of a card, not per card: every
 update points back at the original message, so a multi-step card is answered
 several times under one guid. A tap on a replaced version still reaches the
-agent, marked as such. Everything else is logged (redacted) and dropped. The
+agent, marked as such, and so does one on an expired card: the person's phone
+shows it as answered, so the agent has to say it came too late. It's marked as
+approving nothing, carries no `pinned` or `followedReply`, and doesn't use up
+the version's one answer. Everything else is logged (redacted) and dropped. The
 payload never decides who answered; labels and values come from our record.
 
 ### Config (`configSchema`, read via `api.pluginConfig`)
@@ -120,6 +123,11 @@ no-OpenClaw path.
   of the 7 KiB cap may pack on one machine and be refused on another. The
   skill should tell agents to leave headroom; a margin on the cap is a
   possible later fix.
+- An answer has to fit too. It's the whole card plus a `result`, sent through
+  `MSMessage.url`, which Apple limits to 5,000 characters. `cardUrl` and
+  `card_url` refuse a card whose biggest answer could be longer
+  (`largestAnswer`), counting what the app writes longer than we do and 2% for
+  its compressor.
 - Limits come from `renderer.json` and the same constants as `cardlib.py`;
   a test fails if they drift.
 - `scripts/check-guide.py` grows a check that every JSON block in
@@ -308,7 +316,13 @@ the first message sent in that session after arming decides: sent within
 60 s, matching the run's own reply text and naming the code, and the batch goes
 after a 3 s quiet window,
 closing updates first and the new card last; anything else disarms it, and it
-expires unsent (10 min unarmed), freeing the id. Each item ends one way under a
+expires unsent (10 min unarmed), freeing the id. When the reply arrived but
+something queued didn't follow (the send failed or didn't confirm, or the reply
+didn't name the code), the watcher's `tell` starts one turn for the batch that
+says what and why, stored and retried like an answer. No message started that
+turn, so a retry in it goes at once and reports at once: it can't queue, fail and
+wake the agent again. A reply that never arrived, an update a later one
+overtook, and a card a restart left queued are only logged. Each item ends one way under a
 claim in the gateway's store; a sweep retires cards a restart left queued. A
 queued update records its version only when it goes; the version sent this way
 is marked, and its taps say `"followedReply": true`. `text` is refused for the
@@ -336,7 +350,9 @@ action). The app doesn't redraw entered values, so a card with inputs is refused
 and closed with a whole card instead, as is one sent before this. `void: true`
 marks a card on record without sending anything, for one a newer card replaced:
 its taps still arrive, but without `pinned` and `followedReply` and saying what
-they asked was replaced, so an approval can't rest on the agent remembering.
+they asked was replaced, so an approval can't rest on the agent remembering. A
+card whose send didn't confirm can be voided too: it has no session to update,
+but it may be on the phone.
 
 **4e. A tap's answer is the closed card** — after a tap, the agent closed the
 card and then texted the same thing. Now the event says to end the turn with
