@@ -195,7 +195,9 @@ to undo, make the card say exactly what will happen.
 actions, as in the anatomy above. Put the expected answer first: the first
 non-destructive round-trip action is drawn as the primary. Mark an action
 `destructive` only when it removes or cancels something. It is drawn red and
-asks twice.
+asks twice: "Cancel print?" over the action's `consequence`. Always write one: what
+happens if they go ahead and whether it can be undone ("Stops at 62%. It can't be
+resumed."). It must be true when they tap, so update it with the card.
 
 **Pick one.** Tappable rows: each row names an action, and the tapped row is
 highlighted afterwards.
@@ -276,7 +278,8 @@ action to stop it. Update in place as it moves; keep the `id` and `summary`.
   {"type": "ring", "value": 0.4, "label": "12,000 of 30,000", "sublabel": "About 20 min left"}
  ],
  "actions": [
-  {"id": "stop", "label": "Stop", "kind": "confirm", "destructive": true}
+  {"id": "stop", "label": "Stop", "kind": "confirm", "destructive": true,
+   "consequence": "Stops the backup. Photos already copied stay on the NAS."}
  ]
 }
 ```
@@ -347,7 +350,7 @@ item of `items`. Unknown fields are refused, so spell them exactly.
 | Object | Fields | Notes |
 |---|---|---|
 | card | `v`, `minRenderer`, `id`, `summary`, `tint?`, `footer?`, `exp?`, `body`, `expanded?`, `actions`, `result?` | `tint` is `#RRGGBB`, an accent the app adjusts for contrast. `footer` names the sender, e.g. `Agent · Travel`. `exp` is an expiry in seconds since 1970, after which answers don't count. Never set `result`: the phone sets it. |
-| action | `id`, `label`, `kind`, `destructive?`, `value?`, `url?`, `icon?` | `id` is unique in the card. `label` is one or two words. `url` is for `local`. `icon` is an SF Symbol. |
+| action | `id`, `label`, `kind`, `destructive?`, `consequence?`, `value?`, `url?`, `icon?` | `id` is unique in the card. `label` is one or two words. `consequence` is only for `destructive`. `url` is for `local`. `icon` is an SF Symbol. |
 
 Icons are SF Symbol names (`cart.fill`, `printer.fill`); an unknown name draws
 nothing.

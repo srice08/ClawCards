@@ -31,7 +31,8 @@
    "id": "stop",
    "label": "Stop",
    "kind": "confirm",
-   "destructive": true
+   "destructive": true,
+   "consequence": "Ends the research. Notes from the first 2 sources are kept."
   }
  ],
  "tint": "#8E5CF7",

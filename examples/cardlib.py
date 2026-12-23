@@ -161,6 +161,8 @@ def rule_errors(card):
             errors.append(f"card.actions[{i}]: an expand action needs an 'expanded' view")
         if a.get("kind") == "local" and not str(a.get("url", "")).startswith(LOCAL_SCHEMES):
             errors.append(f"card.actions[{i}]: a local action needs a url starting {', '.join(LOCAL_SCHEMES)}")
+        if "consequence" in a and not (a.get("destructive") is True and a.get("kind") in ("confirm", "choice", "submit")):
+            errors.append(f"card.actions[{i}]: 'consequence' shows only on a destructive confirm, choice or submit action")
     if "result" in card:
         errors.append("card: 'result' is set by the phone when someone answers; don't send it")
     return errors

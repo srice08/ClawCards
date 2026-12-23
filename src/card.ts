@@ -103,6 +103,9 @@ export function ruleErrors(card: Node): string[] {
     if (a.kind === "local" && !LOCAL_SCHEMES.some((s) => String(a.url ?? "").startsWith(s))) {
       errors.push(`card.actions[${i}]: a local action needs a url starting ${LOCAL_SCHEMES.join(", ")}`);
     }
+    if ("consequence" in a && !(a.destructive === true && ["confirm", "choice", "submit"].includes(String(a.kind)))) {
+      errors.push(`card.actions[${i}]: 'consequence' shows only on a destructive confirm, choice or submit action`);
+    }
   });
   if ("result" in card) errors.push("card: 'result' is set by the phone when someone answers; don't send it");
   return errors;

@@ -137,6 +137,7 @@ item in `items`. Unknown fields are refused, so spell them exactly.
 | `label` | string | yes | Button text. One or two words. |
 | `kind` | `actionKind` | yes | What a tap does; see [Actions](#actions). |
 | `destructive` | boolean | | Drawn red and confirmed a second time. |
+| `consequence` | string | | For a `destructive` action: what happens if they go ahead, shown when it asks again. Without it, the card's `summary` shows. |
 | `value` | string | | Comes back as `result.value`. |
 | `url` | string | | For `local`: an `https:`, `maps:` or `tel:` URL. |
 | `icon` | string | | SF Symbol name. Shown on an inline `button`, and in the bar only when it has one button. |
@@ -554,8 +555,11 @@ How the renderer draws them:
 - The first round-trip action that isn't destructive is the **primary**,
   drawn prominent. Put the one you expect first.
 - Destructive actions are red and ask a second time: the label as a
-  question ("Cancel print?") over the card's `summary`, so the summary
-  should name what the action affects.
+  question ("Cancel print?") over the action's `consequence`. Say there
+  what happens if they go ahead and whether it can be undone, in a sentence
+  or two: "Stops at 62%. It can't be resumed." Without one, the card's
+  `summary` shows, as it does in apps too old to know the field. The
+  question and the red button always use the label.
 - At most three actions show in the thread bar; `expand` hides once the
   full view is open. Actions placed by a `row` or `button` (in either view)
   leave the thread's bar; the full view's bar keeps any it doesn't draw.
