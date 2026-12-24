@@ -127,6 +127,9 @@ phone, each tap reaches it as a blank message, and it may reply. So `plan`
 stops and says so. Either stop the gateway for the test, or accept that with
 `plan --with-gateway`; the plan then says it too, for whoever approves it.
 
+Stopping it doesn't help if its iMessage channel has `catchup` turned on: it
+then replays the messages it missed once it's back, blank ones too.
+
 It looks for a gateway on this Mac only. If one elsewhere uses the same
 Messages account, the same applies.
 
