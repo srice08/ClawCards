@@ -26,6 +26,11 @@ const TURN_RETRY_MS = 5 * 60_000;
  */
 const CANCEL_GRACE_MS = 30_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
+/**
+ * The ids of cards sent straight from a Mac to test a phone (phone-test/).
+ * Someone is tapping through them on purpose, and no agent is waiting.
+ */
+const TEST_CARD = /^phonetest-[0-9a-f]{6}-\d+$/;
 
 export type WatcherDeps = {
   open: () => Promise<AnswerSource>;
@@ -373,8 +378,8 @@ export function createWatcher(deps: WatcherDeps) {
   }
 
   /**
-   * Whether a message is a tap on one of our cards. The iMessage channel may
-   * pass such a message on as if it were a text.
+   * Whether a message is a tap on one of our cards, or on a test card. The
+   * iMessage channel may pass such a message on as if it were a text.
    */
   async function isTap(guid: string): Promise<boolean> {
     // After a read error the watcher has no database open for a while.
@@ -388,7 +393,7 @@ export function createWatcher(deps: WatcherDeps) {
         row = db.find(guid);
       }
       const id = row?.card?.id;
-      return typeof id === "string" && isStoreKey(id) && (await deps.cards.lookup(id)) !== undefined;
+      return typeof id === "string" && (TEST_CARD.test(id) || (isStoreKey(id) && (await deps.cards.lookup(id)) !== undefined));
     } finally {
       own?.close();
     }
