@@ -27,7 +27,11 @@ You need:
 - a Mac signed in to Messages, running [OpenClaw](https://github.com/openclaw/openclaw)
   2026.10.4 or later with its iMessage channel set up;
 - [openclaw/imsg](https://github.com/openclaw/imsg) 0.22.0 or later on that
-  Mac, connected to Messages with `imsg launch`;
+  Mac, connected to Messages with `imsg launch`. That only works with macOS's
+  System Integrity Protection turned off, which makes the whole Mac less
+  protected: read [imsg's page on
+  it](https://github.com/openclaw/imsg/blob/main/docs/advanced-imcore.md)
+  before you decide;
 - Full Disk Access for whatever runs the gateway (System Settings > Privacy &
   Security), so it can read the answers;
 - the ClawCards app on the iPhone that receives the cards.
@@ -97,6 +101,12 @@ in the same chat. Who answered comes from the sender and the chat, never from
 anything inside the card's payload. The plugin enforces this: a result
 counts only from the chat the card was sent to, only for a card this agent
 sent, only before the card expires, and only once for each version of it.
+
+## Testing on a real iPhone
+
+[`phone-test/`](phone-test/README.md) runs a test with a person holding the
+phone: it sends real cards, checks the answers and writes a report. You, or a
+coding agent, can drive it.
 
 ## Contributing
 

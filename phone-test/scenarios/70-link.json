@@ -1,0 +1,21 @@
+{
+  "title": "A link button opens the page, and the card can still be answered",
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a link button",
+        "tint": "#0A84FF",
+        "body": [
+          {"type": "header", "icon": "safari.fill", "title": "Open a page", "subtitle": "Then come back here"}
+        ],
+        "actions": [
+          {"id": "opened", "label": "Worked", "kind": "confirm"},
+          {"id": "stuck", "label": "Didn't", "kind": "confirm"},
+          {"id": "page", "label": "Page", "kind": "local", "url": "https://example.com/"}
+        ]
+      },
+      "tell": "Tap Page. ClawCards should show for a moment, then a page called Example Domain opens in the browser. Come back to Messages and tap Worked or Didn't.",
+      "pass": "opened"
+    }
+  ]
+}

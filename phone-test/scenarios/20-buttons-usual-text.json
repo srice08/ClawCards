@@ -1,0 +1,31 @@
+{
+  "title": "At the usual text size, a full card shows whole, with all its buttons",
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a full card at your usual text size",
+        "tint": "#8E5CF7",
+        "body": [
+          {"type": "header", "icon": "textformat.size", "title": "Usual text size", "subtitle": "3 tiles, 1 line, 3 buttons", "badge": {"label": "Test", "tone": "accent"}},
+          {"type": "stats", "items": [
+            {"value": "+214", "label": "Added", "tone": "good"},
+            {"value": "38", "label": "Removed", "tone": "bad"},
+            {"value": "6", "label": "Files"}
+          ]},
+          {"type": "text", "text": "This line is the last one above the buttons", "style": "caption"}
+        ],
+        "expanded": [
+          {"type": "header", "icon": "textformat.size", "title": "What looks off?", "subtitle": "Write it here, then tap Off"},
+          {"type": "field", "name": "note", "label": "What you see"}
+        ],
+        "actions": [
+          {"id": "right", "label": "Good", "kind": "confirm"},
+          {"id": "wrong", "label": "Off", "kind": "confirm"},
+          {"id": "more", "label": "More", "kind": "expand"}
+        ]
+      },
+      "tell": "Look at the new card without opening it. It should show 3 number tiles, a line of small text, and 3 buttons: Good, Off, More. If nothing is cut off or missing, tap Good. If something is, tap Off, or tap More to write what you see first.",
+      "pass": "right"
+    }
+  ]
+}

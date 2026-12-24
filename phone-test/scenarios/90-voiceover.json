@@ -1,0 +1,24 @@
+{
+  "title": "VoiceOver says which option is selected",
+  "optional": true,
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: picks read aloud",
+        "tint": "#5E5CE6",
+        "body": [
+          {"type": "header", "icon": "speaker.wave.2.fill", "title": "Pick 6:45", "subtitle": "With VoiceOver on"},
+          {"type": "chips", "name": "time", "options": ["6:00", "6:45", "7:30"]}
+        ],
+        "actions": [
+          {"id": "read", "label": "It said so", "kind": "submit"},
+          {"id": "unread", "label": "It didn't", "kind": "submit"}
+        ]
+      },
+      "tell": "Only for someone who knows VoiceOver, which changes how every tap works. Turn it on, pick 6:45 on the new card, move to 6:00 and back. It should say 6:45 is selected, and not say that of 6:00. Then choose It said so or It didn't.",
+      "pass": "read",
+      "values": {"time": "6:45"},
+      "after": "They can turn VoiceOver off again."
+    }
+  ]
+}

@@ -21,3 +21,7 @@ that breaks them is a breaking schema change and needs a new schema version.
 Install once with `npm ci`, then run every check with `bash scripts/check.sh`
 (Python 3 and Node 24.16+). CI runs the same script on the maintainer's Mac
 (`scripts/ci-local.sh --post`) and reports it on pull requests as `ci/local`.
+
+What a card looks like and whether a tap comes back can only be checked on a
+real iPhone: [`phone-test/`](phone-test/README.md) does that with a person
+holding it. Say in the pull request if a change needs it.
