@@ -12,6 +12,7 @@ import plistlib
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -529,6 +530,14 @@ class SetupTests(PhoneTestCase):
     def test_a_gateway_is_noticed_by_its_port_or_its_process(self):
         with socket.create_server(("127.0.0.1", 0)) as server, mock.patch.object(pt, "GATEWAY_PORT", server.getsockname()[1]):
             self.assertTrue(GATEWAY_RUNNING())
+        # As its service runs it. Nothing here listens on a port.
+        service = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "/x/openclaw/dist/index.js", "gateway", "--port", "1"])
+        try:
+            with mock.patch.object(pt, "GATEWAY_PORT", 1):
+                self.assertTrue(GATEWAY_RUNNING())
+        finally:
+            service.kill()
+            service.wait()
         with mock.patch.object(pt, "GATEWAY_PORT", 1):
             with mock.patch.object(pt, "output_of", return_value=None):
                 self.assertFalse(GATEWAY_RUNNING())

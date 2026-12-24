@@ -186,7 +186,8 @@ def gateway_running():
         with socket.create_connection(("127.0.0.1", GATEWAY_PORT), timeout=1):
             return True
     except OSError:
-        return output_of("pgrep", "-f", "openclaw-gateway") is not None
+        # On another port: started by hand, or as its service runs it (…/openclaw/dist/index.js gateway --port N).
+        return output_of("pgrep", "-f", "openclaw-gateway|openclaw.* gateway( |$)") is not None
 
 
 def checks(settings):
