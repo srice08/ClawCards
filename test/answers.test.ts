@@ -1110,6 +1110,10 @@ for (const gateway of ["current", "2026.10.4"] as const) test(`end to end on a $
     assert.deepEqual(await ask(guid), { handled: true });
     assert.equal(await ask(guid, "\uFFFC also, hi"), undefined, "real text goes through");
     assert.equal(await ask(other), undefined, "someone else's card goes through");
+    const test = (id: string) => chat.tap({ url: answered(card({ id }), { actionId: "yes" }) }).guid;
+    assert.deepEqual(await ask(test("phonetest-0a1b2c-3")), { handled: true }, "a tap on a phone-test card isn't for the agent");
+    assert.equal(await ask(test("phonetest-0a1b2c-3"), "hi"), undefined, "real text still goes through");
+    for (const id of ["phonetest-party", "my-phonetest-0a1b2c-3"]) assert.equal(await ask(test(id)), undefined, id);
     assert.equal(await ask("PHOTO"), undefined, "so does a photo");
     assert.equal(await ask(undefined), undefined);
     assert.equal(await ask(guid, "", "telegram"), undefined);

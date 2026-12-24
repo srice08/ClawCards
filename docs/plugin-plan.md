@@ -194,7 +194,10 @@ archived URL in `payload_data`).
 - A tap's text is empty or only placeholder characters (U+FFFD U+FFFC on a
   real tap, 2026-12-04). OpenClaw drops only empty messages,
   so a `before_dispatch` hook ends the others before they start a turn about
-  nothing. Only taps on cards this plugin sent.
+  nothing. Only taps on cards this plugin sent, and on test cards: ids like
+  `phonetest-0a1b2c-3`, sent straight from a Mac to try a phone. Stopping the
+  gateway for such a test doesn't help: when it starts it goes back over the
+  last two hours of messages.
 - **Older gateways, from 2026.10.4** (`legacy.ts`): before
   `enqueueSessionEvent`, an answer is queued with `enqueueSystemEvent` and
   woken with `requestHeartbeat`, as OpenClaw's Slack buttons did. No receipt
