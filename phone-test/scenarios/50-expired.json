@@ -1,0 +1,33 @@
+{
+  "title": "An expired card says so and takes no answer",
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a card that expires",
+        "tint": "#FF9F0A",
+        "body": [
+          {"type": "header", "icon": "hourglass", "title": "Don't tap yet", "subtitle": "Wait until it says Expired"}
+        ],
+        "actions": [{"id": "early", "label": "Answer", "kind": "confirm"}]
+      },
+      "tell": "Keep the new card on screen and don't tap it. In about a minute, its Answer button should turn into the word Expired by itself. Once it has, try tapping there: nothing should happen.",
+      "expires": 60
+    },
+    {
+      "card": {
+        "summary": "ClawCards test: did the card above expire?",
+        "tint": "#FF9F0A",
+        "body": [
+          {"type": "header", "icon": "hourglass.bottomhalf.filled", "title": "Did it expire?", "subtitle": "Look at the card above"},
+          {"type": "text", "text": "It should say Expired where its button was, and do nothing when tapped."}
+        ],
+        "actions": [
+          {"id": "expired", "label": "It does", "kind": "confirm"},
+          {"id": "alive", "label": "It doesn't", "kind": "confirm"}
+        ]
+      },
+      "tell": "A new card asks about the one above it. If that one says Expired in place of its button, and tapping there did nothing, tap It does. If not, tap It doesn't.",
+      "pass": "expired"
+    }
+  ]
+}

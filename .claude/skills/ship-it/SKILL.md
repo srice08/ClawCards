@@ -41,7 +41,9 @@ renderer. Cards and wiring for one deployment belong in that deployment.
 5. **Exercise it** where reachable: the plugin through its tests' fake
    gateway and fake `imsg`; the built entry (`check.sh` loads it). Sending a
    real card or reading a real `chat.db` needs the owner's approval every
-   time: never do it unasked. If a change needs it, say so in the PR.
+   time: never do it unasked. If a change needs it, say so in the PR. A test
+   with a person holding the phone goes through the `phone-test` skill, where
+   one yes covers the plan it shows.
 6. **Review:** run `/code-review` on the diff and fix what it finds, each
    fix with a test.
 7. **Never print** handles, chat ids, message text or the Team ID: not in

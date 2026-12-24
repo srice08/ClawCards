@@ -1,0 +1,37 @@
+{
+  "title": "A red button asks a second time, and says what will happen",
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a button that asks twice",
+        "tint": "#0A84FF",
+        "body": [
+          {"type": "header", "icon": "trash.fill", "title": "Pretend delete", "subtitle": "Nothing real is deleted"}
+        ],
+        "actions": [
+          {"id": "keep", "label": "Keep", "kind": "confirm"},
+          {"id": "delete", "label": "Delete", "kind": "confirm", "destructive": true, "consequence": "This is only a test. Nothing is deleted."}
+        ]
+      },
+      "tell": "Tap the red Delete button. It should ask a second time before anything is sent. Cancel once and check the card is still unanswered. Then tap Delete again and go ahead.",
+      "pass": "delete"
+    },
+    {
+      "replace": true,
+      "card": {
+        "summary": "ClawCards test: a button that asks twice",
+        "tint": "#0A84FF",
+        "body": [
+          {"type": "header", "icon": "questionmark.circle.fill", "title": "Did it ask first?", "subtitle": "Each time you tapped Delete"},
+          {"type": "text", "text": "With the line: This is only a test. Nothing is deleted."}
+        ],
+        "actions": [
+          {"id": "asked", "label": "It did", "kind": "confirm"},
+          {"id": "silent", "label": "It didn't", "kind": "confirm"}
+        ]
+      },
+      "tell": "The card now asks a question. If Delete asked again both times, showed the line \"This is only a test. Nothing is deleted.\", and cancelling sent nothing, tap It did. If any of that is wrong, tap It didn't.",
+      "pass": "asked"
+    }
+  ]
+}

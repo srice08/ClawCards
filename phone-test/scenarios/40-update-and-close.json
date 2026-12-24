@@ -1,0 +1,55 @@
+{
+  "title": "A card updates in place, then closes with its outcome",
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a card that changes",
+        "tint": "#34C759",
+        "body": [
+          {"type": "header", "icon": "arrow.triangle.2.circlepath", "title": "Changing card", "subtitle": "Watch the ring", "badge": {"label": "Started", "tone": "neutral"}},
+          {"type": "ring", "value": 0.4, "label": "40%", "sublabel": "It changes after you tap"}
+        ],
+        "actions": [
+          {"id": "seen", "label": "I see 40%", "kind": "confirm"},
+          {"id": "unseen", "label": "I don't", "kind": "confirm"}
+        ]
+      },
+      "tell": "The new card shows a ring at 40%. Tap I see 40%, then keep looking at it.",
+      "pass": "seen"
+    },
+    {
+      "replace": true,
+      "card": {
+        "summary": "ClawCards test: a card that changes",
+        "tint": "#34C759",
+        "body": [
+          {"type": "header", "icon": "arrow.triangle.2.circlepath", "title": "Changing card", "subtitle": "Is the 40% card gone?", "badge": {"label": "Ready", "tone": "good"}},
+          {"type": "ring", "value": 1, "label": "100%", "sublabel": "This took its place"}
+        ],
+        "actions": [
+          {"id": "same", "label": "Yes, one card", "kind": "confirm"},
+          {"id": "second", "label": "No, two", "kind": "confirm"}
+        ]
+      },
+      "tell": "The card should now say 100%, in place of the 40% one. Tap Yes, one card if there's only one Changing card. Tap No, two if the 40% one is still there as well.",
+      "pass": "same"
+    },
+    {"close": {"label": "Finished", "tone": "good"}},
+    {
+      "card": {
+        "summary": "ClawCards test: did the card above close?",
+        "tint": "#34C759",
+        "body": [
+          {"type": "header", "icon": "checkmark.seal.fill", "title": "Did it close?", "subtitle": "Look at the card above"},
+          {"type": "text", "text": "It should say Finished in its top strip, and have no buttons."}
+        ],
+        "actions": [
+          {"id": "closed", "label": "It does", "kind": "confirm"},
+          {"id": "open", "label": "It doesn't", "kind": "confirm"}
+        ]
+      },
+      "tell": "A new card asks about the one above it. The Changing card should now say Finished at its top right and have no buttons. Tap It does or It doesn't.",
+      "pass": "closed"
+    }
+  ]
+}

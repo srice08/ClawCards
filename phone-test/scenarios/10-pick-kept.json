@@ -1,0 +1,29 @@
+{
+  "title": "A pick made in the conversation is still there in the full view, and is sent",
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a pick that stays",
+        "tint": "#FF6B35",
+        "body": [
+          {"type": "header", "icon": "clock.fill", "title": "Pick 6:45", "subtitle": "Then tap Open"},
+          {"type": "chips", "name": "time", "options": ["6:00", "6:45", "7:30"]}
+        ],
+        "expanded": [
+          {"type": "header", "icon": "clock.fill", "title": "Is 6:45 still picked?", "subtitle": "Don't pick again. Tap what you see"},
+          {"type": "chips", "name": "time", "options": ["6:00", "6:45", "7:30"]},
+          {"type": "row", "title": "Yes, 6:45 is picked", "action": "kept"},
+          {"type": "row", "title": "No, it isn't", "action": "lost"}
+        ],
+        "actions": [
+          {"id": "open", "label": "Open", "kind": "expand"},
+          {"id": "kept", "label": "Still picked", "kind": "submit"},
+          {"id": "lost", "label": "Not picked", "kind": "submit"}
+        ]
+      },
+      "tell": "On the new card, pick 6:45 in the conversation. Then tap Open. In the full view, don't pick anything again: just tap whether 6:45 is still picked.",
+      "pass": "kept",
+      "values": {"time": "6:45"}
+    }
+  ]
+}
