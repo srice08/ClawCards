@@ -14,7 +14,7 @@
           {"id": "page", "label": "Page", "kind": "local", "url": "https://example.com/"}
         ]
       },
-      "tell": "Tap Page. ClawCards should show for a moment, then a page called Example Domain opens in the browser. Come back to Messages and tap Worked or Didn't.",
+      "tell": "Tap Page. ClawCards should show for a moment, then a page called Example Domain opens in the browser. Come back to Messages and look at the card: it should be in the conversation again, whole and with its buttons, as it was before. If the page opened and the card looks right, tap Worked. If not, tap Didn't and say what you saw.",
       "pass": "opened"
     }
   ]

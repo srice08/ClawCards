@@ -1,0 +1,23 @@
+{
+  "title": "100% stays inside its ring, also at a larger text size",
+  "optional": true,
+  "steps": [
+    {
+      "card": {
+        "summary": "ClawCards test: a full ring",
+        "tint": "#34C759",
+        "body": [
+          {"type": "header", "icon": "circle.circle.fill", "title": "Full ring", "subtitle": "Is the number inside it?"},
+          {"type": "ring", "value": 1, "label": "All done", "sublabel": "Look at the number on the left"}
+        ],
+        "actions": [
+          {"id": "inside", "label": "Inside", "kind": "confirm"},
+          {"id": "over", "label": "Too wide", "kind": "confirm"}
+        ]
+      },
+      "tell": "Look at the ring on the new card: 100% should be inside it, without touching it. Then open Settings > Display & Brightness > Text Size on the iPhone, remember where the slider is, and move it two steps to the right. Go back to Messages: the card's text should be bigger, and 100% still inside the ring. If it's inside at both sizes, tap Inside. If not, tap Too wide and say at which size. To leave the text size alone, judge it as it is and say so.",
+      "pass": "inside",
+      "after": "They can put the text size back to what it was. The answered card may then have some empty space at the bottom: Messages doesn't measure a card again when text gets smaller."
+    }
+  ]
+}

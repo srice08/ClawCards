@@ -166,7 +166,7 @@ class WholeRunTests(PhoneTestCase):
     def test_every_scenario_passes_with_a_phone_that_works(self):
         plan = self.run_it("plan", "--phone", "robin", "--about", "app 0.0.12")
         self.assertEqual(self.sent(), [], "a plan sends nothing")
-        self.assertIn("Not in  voiceover", plan)
+        self.assertIn("Not in  full-ring, voiceover", plan)
         self.run_it("start", plan.split()[1])
         self.tap("start")
         self.run_it("wait")
@@ -190,11 +190,19 @@ class WholeRunTests(PhoneTestCase):
             self.assertRegex(s["card"]["id"], r"^phonetest-[0-9a-f]{6}-\d+$")
             self.assertLessEqual(s["card"]["exp"], self.clock.now + pt.RUN_SECONDS, "no test card outlives its run")
         updates = [s for s in sent if s["replace"]]
-        self.assertEqual(len(updates), 3)
+        self.assertEqual(len(updates), 2)
         for s in updates:
             first = next(x for x in sent if x["guid"] == s["replace"])
             self.assertEqual((s["card"]["id"], s["card"]["summary"]), (first["card"]["id"], first["card"]["summary"]))
         self.assertEqual([p.name for p in self.data.iterdir() if p.name in ("cards.json", "plan.json") or p.name.endswith(".url")], [])
+
+    def test_an_optional_scenario_runs_when_named(self):
+        self.begin("full-ring")
+        self.run_it("next")
+        self.tap("inside")
+        out = self.run_it("wait")
+        self.assertIn("PASS    full-ring", out)
+        self.assertIn("put the text size back", out)
 
     def test_not_now_ends_the_run_and_nothing_more_is_sent(self):
         self.run_it("start", self.plan())
@@ -462,7 +470,7 @@ class SendTests(PhoneTestCase):
         self.tap("delete")
         self.run_it("wait")
         self.run_it("next")
-        self.tap("silent")
+        self.tap("wrong")
         self.assertIn("FAIL", self.run_it("wait"))
         self.run_it("retry")
         self.assertEqual(self.sent()[-1]["card"]["body"][0]["title"], "Pretend delete")
@@ -470,9 +478,9 @@ class SendTests(PhoneTestCase):
         self.tap("delete")
         self.run_it("wait")
         self.run_it("next")
-        self.tap("asked")
+        self.tap("erase")
         self.assertIn("PASS", self.run_it("wait"))
-        self.assertIn('Second try. The first failed: Tapped "It didn\'t"', self.report())
+        self.assertIn('Second try. The first failed: Tapped "Not right"', self.report())
 
     def test_a_scenario_can_be_left_out(self):
         self.begin("link", "pick-kept")
