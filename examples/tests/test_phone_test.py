@@ -47,7 +47,11 @@ with log.open("a") as f:
                         "balloon": get("--balloon-id"), "guid": f"GUID-{n}"}) + "\n")
 how = mode.get("send", "ok")
 if how == "refuse":
-    print(f"no chat for {get('--chat')} in 0A1B2C3D-0000-4000-8000-00000000000{n}", file=sys.stderr); sys.exit(1)
+    print(f"(not_started) no chat for {get('--chat')} in 0A1B2C3D-0000-4000-8000-00000000000{n}", file=sys.stderr); sys.exit(1)
+if how == "lost reply":
+    print(json.dumps({"success": False, "error": "bridge send-balloon (may_have_completed): no reply"})); sys.exit(1)
+if how == "long refusal":
+    print("(not_started) " + get("--chat") + "x" * 395, file=sys.stderr); sys.exit(1)
 if how == "hang": time.sleep(30)
 if how == "garbage": print("done!"); sys.exit(0)
 print(json.dumps({"sessionIdentifier": "S-1"} if how == "no id" else {"messageGuid": f"GUID-{n}", "sessionIdentifier": f"S-{n}"}))
@@ -252,6 +256,14 @@ class AnswerTests(PhoneTestCase):
         self.sql("INSERT INTO chat_message_join VALUES (1, ?)", row)
         self.assertIn("PASS", self.run_it("wait"))
 
+    def test_an_answer_is_still_there_if_wait_is_killed_before_recording_it(self):
+        self.begin("link")
+        self.run_it("next")
+        self.tap("opened")
+        with mock.patch.object(pt, "settle", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_it("wait")
+        self.assertIn("PASS", self.run_it("wait"))
+
     def test_an_answer_to_the_version_before_an_update_does_not_count(self):
         self.begin("update-and-close")
         self.run_it("next")
@@ -358,12 +370,16 @@ class ConsentTests(PhoneTestCase):
             self.run_it("retry")
         self.refused("retry", because="sent the 6 messages it was approved for")
         self.assertEqual(len(self.sent()), 2 + pt.SPARE)
+        self.tap("opened")
+        self.assertIn("PASS", self.run_it("wait"), "the last card can still be answered")
+        self.refused("retry", because="approved for")
+        self.assertIn("2 passed", self.run_it("next"), "a repeat that can't be sent leaves the result alone")
 
     def test_a_send_that_fails_uses_up_the_allowance(self):
         self.begin("link")
         self.mode(send="refuse")
         for _ in range(1 + pt.SPARE):
-            self.assertIn("imsg refused to send: no chat for [number] in [id]", self.run_it("next", code=1))
+            self.assertIn("imsg refused to send: (not_started) no chat for [number] in [id]", self.run_it("next", code=1))
         self.assertIn("approved for", self.run_it("next", code=1))
         self.assertEqual(len(self.sent()), 2 + pt.SPARE)
 
@@ -407,7 +423,7 @@ class ConsentTests(PhoneTestCase):
 
 class SendTests(PhoneTestCase):
     def test_a_send_that_may_have_arrived_is_said_to_and_can_be_repeated(self):
-        for how, says in (("no id", "no message id"), ("garbage", "can't be read"), ("hang", "didn't finish")):
+        for how, says in (("no id", "no message id"), ("garbage", "can't be read"), ("lost reply", "no reply"), ("hang", "didn't finish")):
             with self.subTest(how), mock.patch.object(pt, "SEND_SECONDS", 1):
                 self.begin("link")
                 self.mode(send=how)
@@ -419,6 +435,11 @@ class SendTests(PhoneTestCase):
                 self.tap("opened")
                 self.assertIn("PASS", self.run_it("wait"))
                 self.run_it("next")
+
+    def test_a_refusal_is_cut_short_only_after_the_number_is_out(self):
+        self.begin("link")
+        self.mode(send="long refusal")
+        self.assertNotRegex(self.run_it("next", code=1), r"\d+x")
 
     def test_the_first_card_can_be_repeated(self):
         code = self.plan()
@@ -519,6 +540,14 @@ class SetupTests(PhoneTestCase):
                             ("a@b.example said", "[address] said"), (f"id {BALLOON}", f"id {BALLOON.replace(TEAM, '[team]')}"),
                             ("6:45 on 0.1.0-beta.12, iOS 27.2, 300 pt", "6:45 on 0.1.0-beta.12, iOS 27.2, 300 pt")):
             self.assertEqual(pt.clean(text), shown)
+
+
+class SkillTests(unittest.TestCase):
+    def test_the_skills_header_is_plain_yaml(self):
+        header = (ROOT / ".claude" / "skills" / "phone-test" / "SKILL.md").read_text(encoding="utf-8").split("---\n")[1]
+        for line in header.splitlines():
+            value = line.split(": ", 1)[1]
+            self.assertTrue(value.startswith('"') and value.endswith('"') or ": " not in value, line)
 
 
 class ScenarioTests(unittest.TestCase):

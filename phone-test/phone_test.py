@@ -367,12 +367,16 @@ def time_limit(seconds):
         signal.signal(signal.SIGALRM, before)
 
 
-def send(run, settings, card, replaces=None):
-    """The only way a message leaves here. Returns the sent message's guid."""
+def require_allowance(run):
     if run["phase"] == "done" or time.time() >= run["ends_at"]:
         raise Stop("this run is over, so nothing more is sent.")
     if run["sent"] >= run["cap"]:
         raise Stop(f"this run has sent the {run['cap']} messages it was approved for. `stop` it; a new plan needs a new approval.")
+
+
+def send(run, settings, card, replaces=None):
+    """The only way a message leaves here. Returns the sent message's guid."""
+    require_allowance(run)
     # Counted first: one that fails or hangs may still arrive.
     run["sent"] += 1
     save_run(run)
@@ -385,7 +389,9 @@ def send(run, settings, card, replaces=None):
     except (json.JSONDecodeError, IndexError):
         raise Unsure(f"imsg's result can't be read: {unsure}") from None
     except subprocess.CalledProcessError as e:   # its own text holds the recipient
-        said = one_line((e.stderr or e.stdout or "no reason given")[-400:])
+        said = one_line(e.stderr or e.stdout or "no reason given")[-400:]
+        if "not_started" not in said:   # imsg says so only when it's sure nothing went
+            raise Unsure(f"imsg reported a problem: {said}. So {unsure}") from None
         raise Stop(f"imsg refused to send: {said}. If it can't find the chat, send that phone one ordinary "
                    "message from Messages on this Mac first, then `retry`.") from None
     except OSError:
@@ -504,9 +510,10 @@ def look(run, settings):
             late = result_for(run, card["scenario"])
             late["status"] = "fail"
             late["lines"].append("The card took an answer after it had expired")
-    save_run(run)
     if not found and "expires" in waiting["step"] and time.time() > waiting["exp"] + 5:
         found = "pass", "No answer came before it expired"
+    if not found:   # else it's saved with what it settles, so neither is lost without the other
+        save_run(run)
     return found
 
 
@@ -744,6 +751,7 @@ def record(args):
 def retry(args):
     settings = load_settings()
     run = active_run(settings)
+    require_allowance(run)   # before the last result is dropped
     name = scenario_at(run, run["last"])["name"]
     before = run["results"].pop(name, None)
     if before and before["status"]:

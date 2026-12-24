@@ -1,6 +1,6 @@
 ---
 name: phone-test
-description: Test ClawCards on a real iPhone with a person holding it: send real test cards from a Mac, say what to do, check the answers and report. Use when asked to test on a phone or device, run a tester checklist, or check a release on a real iPhone.
+description: "Test ClawCards on a real iPhone with a person holding it: send real test cards from a Mac, say what to do, check the answers and report. Use when asked to test on a phone or device, run a tester checklist, or check a release on a real iPhone."
 ---
 
 # Phone test
