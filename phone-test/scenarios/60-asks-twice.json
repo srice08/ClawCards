@@ -1,5 +1,5 @@
 {
-  "title": "A red button asks a second time, and says what will happen",
+  "title": "A red button asks a second time, and a question too long for the card opens it",
   "steps": [
     {
       "card": {
@@ -13,25 +13,23 @@
           {"id": "delete", "label": "Delete", "kind": "confirm", "destructive": true, "consequence": "This is only a test. Nothing is deleted."}
         ]
       },
-      "tell": "Tap the red Delete button. It should ask a second time before anything is sent, with a Delete and a Go Back button that both show whole. Tap Go Back and check the card is still unanswered. Then tap Delete again and go ahead.",
+      "tell": "Tap the red Delete button. Before anything is sent, the card should ask \"Delete?\", say \"This is only a test. Nothing is deleted.\", and show a Go Back and a Delete button, both whole. Tap Go Back: the card should be as it was, still unanswered. Then tap Delete again, and Delete once more to go ahead.",
       "pass": "delete"
     },
     {
-      "replace": true,
       "card": {
-        "summary": "ClawCards test: a button that asks twice",
+        "summary": "ClawCards test: a longer question",
         "tint": "#0A84FF",
         "body": [
-          {"type": "header", "icon": "questionmark.circle.fill", "title": "Did it ask first?", "subtitle": "Each time you tapped Delete"},
-          {"type": "text", "text": "With that it's only a test, and a whole Go Back button."}
+          {"type": "header", "icon": "trash.fill", "title": "Longer question", "subtitle": "Nothing real is erased"}
         ],
         "actions": [
-          {"id": "asked", "label": "It did", "kind": "confirm"},
-          {"id": "silent", "label": "It didn't", "kind": "confirm"}
+          {"id": "wrong", "label": "Not right", "kind": "confirm"},
+          {"id": "erase", "label": "Erase", "kind": "confirm", "destructive": true, "consequence": "This is only a test, so nothing is erased. The question is long on purpose: a short card has no room for all of it. The card should offer to open instead, and the full view should show every word of this, down to the last one, which is pineapple."}
         ]
       },
-      "tell": "The card now asks a question. If Delete asked again both times, showed the line \"This is only a test. Nothing is deleted.\" and both buttons whole, and Go Back sent nothing, tap It did. If any of that is wrong, tap It didn't.",
-      "pass": "asked"
+      "tell": "First, the card before this one: if it didn't ask both times, a button was cut off, or Go Back sent something, tap Not right on the new card and say what you saw. If it was fine, tap Erase on the new card. This question is too long for the card, so it should say to open the card, with a Go Back and an Open button and no Erase. Tap Open. The full view should ask the whole question, down to the word pineapple, with both buttons. Tap Erase there. If it goes any other way, tap Not right if you still can, and say what you saw.",
+      "pass": "erase"
     }
   ]
 }

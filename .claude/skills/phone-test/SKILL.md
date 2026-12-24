@@ -36,7 +36,10 @@ Run it on the Mac that has Messages. If that's another Mac, put
    when a pass comes with a note that doesn't fit it: the check may not have
    tested anything. `retry` if so, or if it may have been a slip; the report
    shows both.
-7. **`next` after the last card** ends the run and prints the report. Give it to
+7. **With `--with-gateway`**, a minute or two after the last tap and before the
+   last `next`, ask whether an agent wrote to them during the test, and
+   `record note` the answer. The tool can't see that by itself.
+8. **`next` after the last card** ends the run and prints the report. Give it to
    your user as it is, then say in a sentence or two what failed and what
    wasn't tested. A pass is only for the versions and phone in this run.
 
