@@ -6,7 +6,7 @@
         "summary": "ClawCards test: a full card at a larger text size",
         "tint": "#8E5CF7",
         "body": [
-          {"type": "header", "icon": "textformat.size.larger", "title": "Larger text", "subtitle": "3 tiles, 1 line, 3 buttons", "badge": {"label": "Test", "tone": "accent"}},
+          {"type": "header", "icon": "textformat.size.larger", "title": "Larger text", "subtitle": "Did the text get bigger?", "badge": {"label": "Test", "tone": "accent"}},
           {"type": "stats", "items": [
             {"value": "+214", "label": "Added", "tone": "good"},
             {"value": "38", "label": "Removed", "tone": "bad"},
@@ -24,7 +24,7 @@
           {"id": "more", "label": "More", "kind": "expand"}
         ]
       },
-      "tell": "On the iPhone, open Settings > Display & Brightness > Text Size and move the slider two steps to the right of the middle. Go back to Messages and look at the new card without opening it. The buttons Good, Off and More should still show, not one button that says Open to answer. If they do and nothing is cut off, tap Good. If not, tap More or Open to answer, write what you see, and tap Off.",
+      "tell": "On the iPhone, open Settings > Display & Brightness > Text Size and remember where the slider is, and move it two steps to the right of the middle. If it was there already, say so in chat instead. Go back to Messages and look at the new card without opening it. Its text should be bigger than on the cards before. The buttons Good, Off and More should still show, not one button that says Open to answer. If all that is so and nothing is cut off, tap Good. If not, tap More or Open to answer, write what you see, and tap Off.",
       "pass": "right",
       "after": "They can put the text size back to what it was."
     }

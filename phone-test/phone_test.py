@@ -5,7 +5,7 @@ An agent (or you) runs one command at a time on the Mac that has Messages.
 Each prints what to tell the person and what to run next. Guide: README.md
 beside this file.
 
-  phone_test.py init                    make the settings file, to fill in by hand
+  phone_test.py init                    make the settings file, from OpenClaw's where it can
   phone_test.py check                   can this Mac send cards? sends nothing
   phone_test.py list                    the scenarios
   phone_test.py plan --phone NAME       what a run would send; sends nothing
@@ -89,6 +89,9 @@ def one_line(text):
 
 # --- Settings -----------------------------------------------------------------
 
+HANDLE = re.compile(r"\+\d{7,15}|[^\s@;:]+@[^\s@;:]+")
+
+
 def handle(value):
     """A phone number or email address the way Messages writes it."""
     value = value.strip()
@@ -111,6 +114,17 @@ def find_imsg(path):
     return shutil.which("imsg") or next((p for p in places if os.access(p, os.X_OK)), "imsg")
 
 
+def openclaw_config(*path):
+    """One value from OpenClaw's config on this Mac, or None. Nothing else in it is kept or shown."""
+    try:
+        value = json.loads(Path(os.environ.get("OPENCLAW_CONFIG_PATH") or Path.home() / ".openclaw" / "openclaw.json").read_text())
+    except (OSError, ValueError):   # none here, or written as JSON5: it's filled in by hand then
+        return None
+    for key in path:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
 def load_settings():
     path = DATA / "settings.json"
     try:
@@ -130,7 +144,11 @@ def load_settings():
         # The name is printed, so it mustn't be a number itself.
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 -]{0,29}", name) or clean(name) != name:
             wrong.append("each phone's name must be a nickname, not a number or an address")
-        elif not isinstance(value, str) or not re.fullmatch(r"\+\d{7,15}|[^\s@;:]+@[^\s@;:]+", handle(value)):
+        elif value == "" or isinstance(value, str) and not value.strip():
+            wrong.append(f'"{name}" has no number yet: put it between the quotes after the colon')
+        elif isinstance(value, str) and re.fullmatch(r"\d+", handle(value)):
+            wrong.append(f'the number for "{name}" has to start with + and its country code (+1 for the US)')
+        elif not isinstance(value, str) or not HANDLE.fullmatch(handle(value)):
             wrong.append(f'"{name}" needs a phone number with its country code (+1…) or an email address')
         else:
             phones[name] = handle(value)
@@ -533,7 +551,9 @@ def report(run):
         said = " / ".join(result["lines"]).replace("|", "\\|") or "-"
         rows.append(f"| {word} | {scenario['title']} | {said} |")
     order = [*WORDS.values(), "not run"]
-    lines = ["# Phone test: " + ", ".join(f"{counts[w]} {w}" for w in order if w in counts), ""]
+    remarks = list(dict.fromkeys(run["remarks"]))
+    more = f", with {len(remarks)} remark{'s' if len(remarks) > 1 else ''}" if remarks else ""
+    lines = ["# Phone test: " + ", ".join(f"{counts[w]} {w}" for w in order if w in counts) + more, ""]
     if run["about"]:
         lines.append(f"- What was tested, as told: {run['about']}")
     lines += [
@@ -546,8 +566,8 @@ def report(run):
     if run.get("ended"):
         lines.append(f"- Ended because {run['ended']}")
     lines += ["", "| Result | Scenario | What happened |", "|---|---|---|", *rows]
-    if run["remarks"]:
-        lines += ["", "Remarks:", *(f"- {r}" for r in dict.fromkeys(run["remarks"]))]
+    if remarks:
+        lines += ["", "Remarks:", *(f"- {r}" for r in remarks)]
     return "\n".join(lines) + "\n"
 
 
@@ -584,11 +604,29 @@ def init(args):
     path = DATA / "settings.json"
     if path.exists():
         say("OK", f"{path} is already there; it's left as it is.")
-    else:
-        write_private(path, json.dumps(TEMPLATE, indent=2) + "\n")
-        say("OK", f"made {path}")
-    say("ASK", "Whoever owns this Mac fills it in by hand: the app's Team ID, and a nickname and number for each phone whose owner "
-               "agreed to get test cards. An agent mustn't choose or change a phone.")
+        return
+    made, taken = dict(TEMPLATE), []
+    for key, theirs in (("teamId", "teamId"), ("imsg", "imsgPath"), ("chatDb", "chatDbPath")):
+        value = openclaw_config("plugins", "entries", "clawcards", "config", theirs)
+        if isinstance(value, str) and value:
+            made[key] = value
+            taken.append(f'"{key}"')
+    if args.phone:
+        # Who may message an agent isn't who agreed to get test cards, so never pick one of several.
+        allowed = openclaw_config("channels", "imessage", "allowFrom")
+        only = handle(re.sub(r"(?i)^imessage:", "", str(allowed[0]))) if isinstance(allowed, list) and len(allowed) == 1 else ""
+        if not HANDLE.fullmatch(only):
+            raise Stop("OpenClaw's iMessage allowFrom doesn't name exactly one person here, so there's no telling whose phone to use. "
+                       "Run `init` without --phone, and fill in the number by hand.")
+        made["phones"] = {args.phone: only}
+        taken.append(f'the one number it takes iMessages from, as "{one_line(args.phone)}"')
+    write_private(path, json.dumps(made, indent=2) + "\n")
+    say("OK", f"made {path}" + (f", with {', '.join(taken)} from OpenClaw's config" if taken else ""))
+    if made["teamId"] and args.phone:
+        say("THEN", "check")
+        return
+    say("ASK", "Whoever owns this Mac fills in the rest by hand: the app's Team ID if it's empty, and a nickname and number for each phone "
+               "whose owner agreed to get test cards. An agent mustn't choose or change a phone.")
 
 
 def check(args):
@@ -617,9 +655,10 @@ def plan(args):
     chosen = [s for n, s in every.items() if (n in args.only if args.only else not s.get("optional"))]
     left = [n for n, s in every.items() if s not in chosen]
     if gateway_running() and not args.with_gateway:
-        raise Stop("an OpenClaw gateway is running on this Mac. A tap on a test card approves nothing there, but if that agent takes "
-                   "messages from this phone, each tap reaches it as a blank message, and it may reply. Ask the Mac's owner: stop the "
-                   "gateway for the test, or accept that with `plan --with-gateway`.")
+        raise Stop("an OpenClaw gateway is running on this Mac. A tap on a test card approves nothing there. But with ClawCards plugin "
+                   "0.1.0-beta.12 or older, or none, an agent that takes messages from this phone gets each tap as a blank message, and may "
+                   "reply. Stopping the gateway only puts that off: it goes back up to two hours when it starts again. Ask the Mac's owner: "
+                   "update the plugin first, or accept it, and then `plan --with-gateway`.")
     planned = 1 + sum(len(s["steps"]) for s in chosen)
     made = {"phone": args.phone, "print": mark, "about": one_line(args.about), "scenarios": chosen, "cap": planned + SPARE,
             "gateway": args.with_gateway, "made": int(time.time())}
@@ -634,7 +673,8 @@ def plan(args):
     say("Reads", "only answers to ClawCards cards that arrive during the run, from Messages' database on this Mac")
     say("Ends", "when it's done or stopped, and two hours after it starts at the latest")
     if args.with_gateway:
-        say("Gateway", "running: each tap may reach its agent as a blank message, and it may reply")
+        say("Gateway", "running: unless its ClawCards plugin is newer than 0.1.0-beta.12, each tap may reach its agent as a blank message, "
+                       "and it may reply")
     print("Checks")
     for s in chosen:
         print(f"  {s['name']:<22}{s['title']}")
@@ -815,7 +855,8 @@ def parser():
         p.set_defaults(run=run)
         return p
 
-    add("init", init, "make the settings file")
+    add("init", init, "make the settings file").add_argument(
+        "--phone", metavar="NAME", help="use the one number OpenClaw takes iMessages from, under this nickname; only if its owner said so")
     add("check", check, "check this Mac; sends nothing")
     add("list", list_scenarios, "the scenarios")
     p = add("plan", plan, "what a run would send; sends nothing")

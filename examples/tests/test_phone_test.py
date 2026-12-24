@@ -95,6 +95,7 @@ class PhoneTestCase(unittest.TestCase):
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
+        os.environ["OPENCLAW_CONFIG_PATH"] = str(self.dir / "no-openclaw.json")
         self.settings()
 
     def tearDown(self):
@@ -177,7 +178,7 @@ class WholeRunTests(PhoneTestCase):
             waited = self.run_it("wait", "--seconds", "90")
             self.assertRegex(waited, "PASS|OK")
             self.assertIn(step.get("after", ""), waited)
-        self.assertIn("# Phone test: 9 passed\n", out)
+        self.assertIn("# Phone test: 9 passed\n", out, "no remarks")
         self.assertIn("app 0.0.12", out)
         self.assertIn('Tapped "Still picked"; sent time 6:45', out)
         self.assertEqual((self.data / "reports" / os.listdir(self.data / "reports")[0]).read_text().strip(), out.split("\nSAVED")[0].strip())
@@ -314,6 +315,7 @@ class AnswerTests(PhoneTestCase):
         out = self.run_it("next")
         for line in ("Said in chat: blank, says [number]", "Said in chat: they read it out", "- pick-kept: the header is close to the icon"):
             self.assertIn(line, out)
+        self.assertIn("2 passed, 1 failed, with 1 remark\n", out, "a pass doesn't hide what they said about it")
 
 
 class ConsentTests(PhoneTestCase):
@@ -494,9 +496,42 @@ class SetupTests(PhoneTestCase):
         self.run_it("init")
         self.assertEqual(path.read_text(), before)
 
+    def openclaw(self, **config):
+        (self.data / "settings.json").unlink(missing_ok=True)
+        path = self.dir / "openclaw.json"
+        path.write_text(json.dumps(config))
+        os.environ["OPENCLAW_CONFIG_PATH"] = str(path)
+        return lambda: json.loads((self.data / "settings.json").read_text())
+
+    def test_init_takes_what_openclaw_already_knows(self):
+        plugin = {"plugins": {"entries": {"clawcards": {"config": {"teamId": TEAM, "imsgPath": str(self.imsg), "chatDbPath": str(self.db)}}}}}
+        made = self.openclaw(**plugin, channels={"imessage": {"allowFrom": ["imessage:+1 (555) 000-0001"]}})
+        self.assertIn("nickname and number", self.run_it("init"))
+        self.assertEqual(made(), {"teamId": TEAM, "phones": {"nickname": ""}, "imsg": str(self.imsg), "chatDb": str(self.db)}, "no number unasked")
+        (self.data / "settings.json").unlink()
+        self.assertIn("robin", self.run_it("init", "--phone", "robin"))
+        self.assertEqual(made()["phones"], {"robin": SAM})
+        self.assertIn("Ready.", self.run_it("check"))
+
+    def test_init_never_picks_between_people(self):
+        for allowed in ([SAM, OTHER], [SAM, "*"], ["*"], ["chat_id:4"], [], None, "x"):
+            with self.subTest(allowed):
+                self.openclaw(channels={"imessage": {"allowFrom": allowed}})
+                self.assertIn("exactly one", self.run_it("init", "--phone", "robin", code=1))
+                self.assertFalse((self.data / "settings.json").exists())
+
+    def test_init_makes_a_blank_file_without_a_config_it_can_read(self):
+        for text in ("{", "[]", '{"plugins": []}', '{"plugins": {"entries": {"clawcards": null}}}'):
+            with self.subTest(text):
+                made = self.openclaw()
+                (self.dir / "openclaw.json").write_text(text)
+                self.run_it("init")
+                self.assertEqual(made(), pt.TEMPLATE)
+
     def test_wrong_settings_are_named_without_showing_a_number(self):
         for change, says in (({"teamId": "short"}, "10-character"), ({"phones": {}}, "empty"), ({"phones": {"robin": "555 000 0002"}}, "country code"),
-                             ({"phones": {"robin": 5}}, "country code"), ({"phones": {OTHER: OTHER}}, "nickname"),
+                             ({"phones": {"robin": 5}}, "country code"),
+                             ({"phones": {"robin": " "}}, '"robin" has no number yet'), ({"phones": {"robin": "15550000002"}}, "start with +"), ({"phones": {OTHER: OTHER}}, "nickname"),
                              ({"phones": {"a 5550000002": OTHER}}, "nickname"), ({"phones": ["robin"]}, 'needs "teamId" and "phones"')):
             with self.subTest(says):
                 self.settings(**change)

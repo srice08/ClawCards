@@ -41,7 +41,9 @@ phone to their settings and sends the cards to you.
 python3 phone-test/phone_test.py init
 ```
 
-It makes `~/.clawcards/phone-test/settings.json`. Fill it in **by hand**:
+It makes `~/.clawcards/phone-test/settings.json`. If OpenClaw is set up on this
+Mac with the ClawCards plugin, the Team ID and any unusual paths are copied from
+its config. Fill in the rest **by hand**:
 
 ```json
 {
@@ -56,6 +58,10 @@ It makes `~/.clawcards/phone-test/settings.json`. Fill it in **by hand**:
 what gets printed, never the number. Leave `imsg` and `chatDb` empty unless
 they're somewhere unusual. The file is in your home folder, not the repo, so it
 can't be committed.
+
+If the only phone your OpenClaw agent takes iMessages from is the one to test,
+`init --phone robin` copies that number too. It never picks one of several:
+people who may message an agent haven't thereby agreed to get test cards.
 
 ```bash
 python3 phone-test/phone_test.py check
@@ -122,13 +128,15 @@ and calls `imsg` itself, so keep your agent's own permission prompts on.
 ## If an OpenClaw gateway runs on the same Mac
 
 A test tap can't approve anything there: the ClawCards plugin counts only taps
-on cards it sent. But if that gateway's agent takes messages from the same
-phone, each tap reaches it as a blank message, and it may reply. So `plan`
-stops and says so. Either stop the gateway for the test, or accept that with
-`plan --with-gateway`; the plan then says it too, for whoever approves it.
+on cards it sent. Newer than 0.1.0-beta.12, it also keeps taps on test cards
+from the agent. With an older plugin, or none, an agent that takes messages
+from the same phone gets each tap as a blank message, and it may reply to every
+one. So `plan` stops and says so. Update the plugin first, or accept that; then
+use `plan --with-gateway`, and the plan says it too, for whoever approves it.
 
-Stopping it doesn't help if its iMessage channel has `catchup` turned on: it
-then replays the messages it missed once it's back, blank ones too.
+**Don't stop the gateway for the test instead.** When it starts again it goes
+back over the messages it missed, up to two hours of them, and answers the
+blank ones then.
 
 It looks for a gateway on this Mac only. If one elsewhere uses the same
 Messages account, the same applies.
