@@ -1,5 +1,5 @@
 {
-  "title": "The ClawCards app opens on its setup guide, with a card to try",
+  "title": "The ClawCards app opens on cards to try, with setup in its own tab",
   "steps": [
     {
       "card": {
@@ -7,14 +7,14 @@
         "tint": "#FF6B35",
         "body": [
           {"type": "header", "icon": "iphone", "title": "Open ClawCards", "subtitle": "Then come back here"},
-          {"type": "text", "text": "Does it show setup steps, and a card you can try?"}
+          {"type": "text", "text": "Does it show a card you can try, and a Setup tab?"}
         ],
         "actions": [
           {"id": "both", "label": "Both", "kind": "confirm"},
           {"id": "missing", "label": "Not both", "kind": "confirm"}
         ]
       },
-      "tell": "Open the ClawCards app from the Home Screen. It should show a card to try and a short setup guide. Try the card there, then come back to Messages and tap Both or Not both.",
+      "tell": "Open the ClawCards app from the Home Screen. It should open on Home, with a card to try and others beside it. Answer one, swipe to the next, and look at the Setup tab. Then come back to Messages and tap Both or Not both.",
       "pass": "both"
     }
   ]
