@@ -26,7 +26,7 @@ import type { DeliveryContext, KeyedStore, PluginLogger } from "./host.ts";
 import { ImsgError, type Imsg } from "./imsg.ts";
 import { hasHidden } from "./hidden.ts";
 import { withCardLock } from "./locks.ts";
-import { keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
+import { keepVersions, storable, usedUp, type CardVersion, type SentCard } from "./store.ts";
 import type { ChatTarget } from "./targets.ts";
 import type { Notice } from "./watcher.ts";
 
@@ -43,7 +43,7 @@ const MAX_CALLS = 500;
 export const CLAIMS = { namespace: "after-reply-claims", maxEntries: 5000, defaultTtlMs: 7 * 24 * 3600 * 1000 };
 
 type Common = {
-  cardId: string; target: ChatTarget; url: string; summary: string;
+  cardId: string; target: ChatTarget; url: string; summary: string; detail: string;
   /** What the delivered reply must include for this item to go, filled. */
   needs?: string;
   /** Unique within the run's batch: "send:<seq>" or "update:<seq>:<n>". */
@@ -259,7 +259,7 @@ export function createOutbox(deps: OutboxDeps) {
       await store.register(item.cardId, sending);
       let sent;
       try {
-        sent = await imsg.sendBalloon({ target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary });
+        sent = await imsg.sendBalloon({ target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary, detail: item.detail });
       } catch (e) {
         const maybe = e instanceof ImsgError && e.uncertain;
         log.warn(`clawcards: card ${item.cardId} after the reply failed: ${(e as Error).message}`);
@@ -284,6 +284,11 @@ export function createOutbox(deps: OutboxDeps) {
     const versions = prior.versions ?? [];
     const last = versions.at(-1);
     const same = last?.print === item.version.print;
+    if (usedUp(prior, item.version)) {
+      // They tapped it while this waited: that answer has its own turn.
+      log.info(`clawcards: update to card ${item.cardId} dropped, unsent (it was answered while it waited)`);
+      return;
+    }
     const version: CardVersion = same ? { ...last!, ...led } : { ...item.version, n: prior.nextVersion ?? 1, ...led };
     const next: SentCard = same
       ? { ...prior, versions: [...versions.slice(0, -1), version] }
@@ -293,7 +298,7 @@ export function createOutbox(deps: OutboxDeps) {
     await store.register(item.cardId, storable(next));
     try {
       await imsg.sendBalloon({
-        target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary,
+        target: item.target, balloonId: config.balloonId, url: item.url, summary: item.summary, detail: item.detail,
         session: prior.session, replaceGuid: prior.guid,
       });
     } catch (e) {

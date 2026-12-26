@@ -16,6 +16,8 @@ export type BalloonRequest = {
   balloonId: string;
   url: string;
   summary: string;
+  /** The line under the summary where the app can't draw the card (mac-line.ts); may be "". */
+  detail: string;
   /** Both set to replace an earlier card in place. */
   session?: string;
   replaceGuid?: string;
@@ -47,6 +49,8 @@ export function balloonArgs(request: BalloonRequest, urlFile: string): string[] 
     "send-balloon", "--json", ...request.target.args,
     "--balloon-id", request.balloonId, "--url-file", urlFile,
     "--app-name", APP_NAME, "--summary", request.summary,
+    // Attached, so a line that starts with a dash stays the line.
+    ...(request.detail ? [`--subcaption=${request.detail}`] : []),
   ];
   if (request.session || request.replaceGuid) {
     if (!request.session || !request.replaceGuid) throw new ImsgError("an update needs both the session and the card's guid");

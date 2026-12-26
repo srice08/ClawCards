@@ -276,14 +276,14 @@ describe("chat targets", () => {
 describe("imsg", () => {
   test("argument list for a send and an update", () => {
     const target = parseChatTarget("+15550000001")!;
-    const send = balloonArgs({ target, balloonId: BALLOON, url: "data:,x", summary: "Dinner?" }, "/tmp/u");
+    const send = balloonArgs({ target, balloonId: BALLOON, url: "data:,x", summary: "Dinner?", detail: "" }, "/tmp/u");
     assert.deepEqual(send, [
       "send-balloon", "--json", "--chat", "+15550000001", "--balloon-id", BALLOON, "--url-file", "/tmp/u",
       "--app-name", "ClawCards", "--summary", "Dinner?",
     ]);
-    const update = balloonArgs({ target, balloonId: BALLOON, url: "u", summary: "s", session: "S", replaceGuid: "G" }, "/f");
-    assert.deepEqual(update.slice(-4), ["--session", "S", "--replace", "G"]);
-    assert.throws(() => balloonArgs({ target, balloonId: BALLOON, url: "u", summary: "s", session: "S" }, "/f"));
+    const update = balloonArgs({ target, balloonId: BALLOON, url: "u", summary: "s", detail: "-5° tonight", session: "S", replaceGuid: "G" }, "/f");
+    assert.deepEqual(update.slice(-5), ["--subcaption=-5° tonight", "--session", "S", "--replace", "G"]);
+    assert.throws(() => balloonArgs({ target, balloonId: BALLOON, url: "u", summary: "s", detail: "", session: "S" }, "/f"));
   });
 
   test("reads the JSON result line", () => {
@@ -300,7 +300,7 @@ describe("imsg", () => {
 
   test("says how to fix a missing binary or a failed send", async () => {
     const target = parseChatTarget("+15550000001")!;
-    const req = { target, balloonId: BALLOON, url: "data:,x", summary: "s" };
+    const req = { target, balloonId: BALLOON, url: "data:,x", summary: "s", detail: "" };
     await assert.rejects(createImsg({ path: join(dir, "nope"), timeoutMs: 5000 }).sendBalloon(req), /imsg not found .*0\.22\.0/);
     process.env.FAKE_IMSG_FAIL = "1";
     try {
@@ -831,11 +831,21 @@ describe("lead text", () => {
     assert.equal(d.ok, true, String(d.error));
     assert.equal(d.textGuid, "GUID-1");
     assert.equal(d.guid, "GUID-2");
-    assert.match(r.content[0]!.text, /Sent the text and card .*don't repeat the text/);
+    assert.match(r.content[0]!.text, /Sent the text and card .*end this turn with exactly NO_REPLY/, "no message is waiting for a reply");
     const [text, balloon] = calls();
+    assert.match(balloon!.argv.find((a) => a.startsWith("--subcaption="))!, /6:45.*or reply here$/, "a Mac sees what the card says");
     assert.deepEqual(text!.argv, ["send-rich", "--json", "--no-dd-scan", "--chat=+15550000001", "--text=-- The details, in full."]);
     assert.equal(balloon!.argv[0], "send-balloon");
     assert.equal(flag(balloon!.argv, "--chat"), "+15550000001");
+  });
+
+  test("only a card and text that are the whole answer end the turn quietly", async () => {
+    const said = async (ctx: ToolContext, params: object, config: object = configured) =>
+      (await load({ ...config }).tools(ctx).clawcards_send.execute("c", { card: exampleCard(), ...params })).content[0]!.text;
+    assert.doesNotMatch(await said(inIMessage(), {}), /NO_REPLY/, "a card alone may need its text yet");
+    const other = await said(inIMessage(), { text: "Read me", chat: "+15550000002" }, { ...configured, recipients: ["+15550000002"] });
+    assert.match(other, /don't repeat the text/);
+    assert.doesNotMatch(other, /NO_REPLY/, "it went to another chat, so this one has heard nothing");
   });
 
   test("finds a chat_id target's guid in chat.db; nothing goes when there's no such chat", async () => {

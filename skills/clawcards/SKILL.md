@@ -52,11 +52,13 @@ nothing in a card that you wouldn't put in a text to that chat.
    conversation you're in, the card is queued and goes right after your
    reply, so what they should read before tapping goes in the reply. Never
    reply `NO_REPLY` after a card. If its template needs a code (an approval's
-   `[CODE]`), the card goes only if your reply includes it. A turn that no
-   message started (a tap woke you) can't hold a card for your reply: there it
-   goes at once, and one that needs a code needs `text`, as the result says. To
-   another chat (`chat`), the card goes at once, with an optional `text` just
-   before it.
+   `[CODE]`), the card goes only if your reply includes it.
+   A turn that no message from them started (a tap, a forwarded email) can't
+   hold a card for your reply: there it goes at once. Give all they should read
+   first as `text`, which goes just before the card (one that needs a code needs
+   it), then end with exactly `NO_REPLY`: a line that says the card is ready, or
+   that nothing is saved yet, is one message too many. To another chat (`chat`),
+   the card goes at once too, with an optional `text` just before it.
    Don't wait for the answer; end your turn. If a send fails at once, the
    result says what reached the chat and what to reply. If a queued card or
    update doesn't go after your reply arrives (the reply didn't name its code,
@@ -92,7 +94,9 @@ nothing in a card that you wouldn't put in a text to that chat.
    send or the answer said the card **can't be updated**, reply in a message
    instead. When you're answering a message, an update to a card with buttons also
    goes right after your reply (live status with none shows at once), and Messages shows it at the bottom: an unchanged update brings
-   an open card back under the reply that restates it.
+   an open card back under the reply that restates it. One they already answered
+   can't come back, since another tap on it wouldn't count: the result says what
+   they tapped and what to do.
 
 When a newer card replaces what an open one asked, don't send a closing card:
 call `clawcards_update` with the old card's `id` and `"void": true`. Nothing is
@@ -189,11 +193,17 @@ to undo, make the card say exactly what will happen.
 - `v` and `minRenderer` are both `2`.
 - `id` is yours. Make it new for every card (a topic and a date or counter), and
   keep it for every update of that card.
-- `summary` is a sentence that stands alone. It's the notification, the label
-  above the bubble and all that a phone without the app shows. Messages keeps the
+- `summary` is one short line that stands alone. It's the notification, the label
+  above the bubble and, on a Mac or a phone without the app, the bubble's title.
+  Finish the thought: "Lisbon: add Ana to 6 bookings", not "Lisbon: add Ana to 6".
+  Leave the details to the body. Messages keeps the
   **first** summary as the label, so describe the thing, not its state, and never
   change it in an update.
-- `body` is what shows in the thread; `actions` become the buttons.
+- `body` is what shows in the thread; `actions` become the buttons. A Mac can't
+  draw them: under the summary it shows one line the plugin writes from the card,
+  "Hotel: Jun 5–8 · Approve or Decline on iPhone, or reply here", then
+  "✓ Approved" once you close it. Only the first facts fit, so put the one that
+  matters most first.
 - `expanded` (optional) is a full-screen view, opened by an `expand` action.
 
 ## Patterns
