@@ -97,7 +97,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const events: Event[] = [];
   const logs: string[] = [];
   let sleepers: { at: number; wake: () => void }[] = [];
-  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settled: undefined as Promise<{ status: "cancelled" }> | undefined, settles: true, outcome: "completed" as "completed" | "failed" | "cancelled", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
+  const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settled: undefined as Promise<{ status: "cancelled" | "unknown" }> | undefined, settles: true, outcome: "completed" as "completed" | "failed" | "cancelled" | "unknown", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
   const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>(), taps: memoryStore<{ claim: string }>() };
   const log = (m: string) => void logs.push(m);
   const inFlight = new Map<string, Promise<void>>();
@@ -1220,6 +1220,99 @@ describe("end to end: a queued card imsg can't send starts a turn that says so",
   });
 });
 
+describe("an answer nothing came of, on a gateway that can't say how a turn went", () => {
+  const reminder = /reminder, and may be a repeat/;
+  /** A tap, told to the agent, whose ten minutes end when `end` is called. */
+  async function tapped(rec = record(), url = answered(card(), { actionId: "yes" })) {
+    const s = setup([rec]);
+    let end = () => {};
+    s.control.settled = new Promise((r) => (end = () => r({ status: "unknown" })));
+    await s.tick();
+    s.chat.tap({ url });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    return { ...s, end };
+  }
+
+  test("the turn crashed and the card is as it was: the agent is reminded, once", async () => {
+    const s = await tapped();
+    await s.tick();
+    assert.equal(s.events.length, 1, "not before the ten minutes are up");
+    s.end();
+    await s.tick();
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    assert.match(s.events[1]!.text, reminder);
+    assert.deepEqual(factsOf(s.events[1]!), factsOf(s.events[0]!));
+    assert.deepEqual(s.events[1]!.options, s.events[0]!.options);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.equal(s.events.length, 2, "never a third time");
+    const [{ value }] = await s.stores.deliveries.entries() as [{ value: Delivery }];
+    assert.equal(value.status, "delivered");
+    assert.ok(s.logs.some((l) => /nothing has happened to card dinner since it was answered.*reminding/.test(l)));
+    assert.ok(s.logs.some((l) => /card dinner is still as it was .* telling the agent 2 times/.test(l)));
+  });
+
+  test("anything done to the card since says it was handled", async () => {
+    for (const [what, change] of Object.entries({
+      "closed or updated": { updates: 1, nextVersion: 2 },
+      "an update that didn't reach it": { nextVersion: 2 },
+      voided: { voided: true as const },
+    })) {
+      const s = await tapped();
+      await s.stores.cards.register("dinner", { ...(await s.stores.cards.lookup("dinner"))!, ...change });
+      s.end();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.equal(s.events.length, 1, what);
+    }
+  });
+
+  test("no reminder about a card that's gone, can't be updated, or that the agent was told to ask about", async () => {
+    const gone = await tapped();
+    await gone.stores.cards.delete("dinner");
+    const fixed = await tapped(record({ session: "" }));
+    const unsure = await tapped(record({ versions: [cardVersion(card(), 1)], nextVersion: 2 }), answered(card({ footer: "unknown to us" }), { actionId: "yes" }));
+    assert.match(unsure.events[0]!.text, /not certain/);
+    for (const s of [gone, fixed, unsure]) {
+      s.end();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.equal(s.events.length, 1);
+    }
+  });
+
+  test("a tap that came too late, or on a void card, is worth a reminder too", async () => {
+    const late = await tapped(record({ versions: [cardVersion(card({ exp: T0 - 1 }), 0)] }), answered(card({ exp: T0 - 1 }), { actionId: "yes" }));
+    assert.match(late.events[0]!.text, /too late/);
+    const voided = await tapped(record({ voided: true }));
+    for (const s of [late, voided]) {
+      s.end();
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.equal(s.events.length, 2);
+      assert.match(s.events[1]!.text, reminder);
+    }
+  });
+
+  test("a gateway that does say how it went is believed", async () => {
+    const s = setup();
+    await s.tick();
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    for (let i = 0; i < 4; i++) await s.tick();
+    assert.equal(s.events.length, 1, "completed: the agent chose to leave the card");
+  });
+
+  test("a restart just before the reminder doesn't lose it, or tell the agent a third time", async () => {
+    const s = await tapped();
+    const [{ key, value }] = await s.stores.deliveries.entries() as [{ key: string; value: Delivery }];
+    await s.stores.deliveries.register(key, { ...value, status: "pending", reminder: true });
+    s.restart();
+    s.control.settled = undefined;
+    s.control.outcome = "unknown";
+    for (let i = 0; i < 4; i++) await s.tick();
+    assert.equal(s.events.length, 2);
+    assert.match(s.events[1]!.text, reminder);
+  });
+});
+
 describe("older gateways", () => {
   const options = { agentId: "main", sessionKey: "agent:main:dm", deliveryContext: { channel: "imessage", to: OWNER } };
 
@@ -1238,7 +1331,7 @@ describe("older gateways", () => {
     await new Promise((r) => setImmediate(r));
     assert.equal(done, false);
     wake();
-    assert.deepEqual(await receipt.settled, { status: "completed" });
+    assert.deepEqual(await receipt.settled, { status: "unknown" }, "it never hears how the turn went");
   });
 
   test("an answer that isn't queued is refused, and nothing is woken", async () => {

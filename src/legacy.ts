@@ -12,9 +12,9 @@ const SETTLE_MS = 10 * 60_000;
  * The older way is the one OpenClaw's Slack channel used for button clicks:
  * queue an event for the session, then ask for an immediate run. The gateway
  * waits and retries while the agent is busy, but never reports how the turn
- * went. So "settled" is only a ten-minute wait: if the gateway stops within it,
- * the answer is still open and the agent is told again at the next start. A
- * turn that fails isn't retried.
+ * went. So "settled" is only a ten-minute wait, and its status is "unknown": if
+ * the gateway stops within it, the answer is still open and the agent is told
+ * again at the next start. After it, the watcher looks at the card instead.
  */
 export function sessionEvents(
   system: PluginApi["runtime"]["system"],
@@ -39,7 +39,7 @@ export function sessionEvents(
       });
       return {
         accepted: Promise.resolve({ ok: true }),
-        settled: sleep(SETTLE_MS).then(() => ({ status: "completed" })),
+        settled: sleep(SETTLE_MS).then(() => ({ status: "unknown" })),
       };
     },
   };

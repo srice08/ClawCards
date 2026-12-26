@@ -67,7 +67,8 @@ export type SessionEvents = {
     options: { agentId: string; sessionKey: string; deliveryContext?: DeliveryContext; createIfMissing?: true },
   ) => {
     accepted: Promise<{ ok: true } | { ok: false; error: string }>;
-    settled: Promise<{ status: "completed" | "failed" | "cancelled" }>;
+    /** "unknown" is ours, never the gateway's: it can't say how the turn went (legacy.ts). */
+    settled: Promise<{ status: "completed" | "failed" | "cancelled" | "unknown" }>;
   };
 };
 

@@ -9,7 +9,7 @@ import { beforeEach, describe, test } from "node:test";
 import { AFTER_REPLY_MS, ARM_WINDOW_MS, claimKey, createOutbox, QUEUE_TTL_MS, resetAfterReply, type Timers } from "../src/after-reply.ts";
 import { parseConfig, type Config } from "../src/config.ts";
 import type { AgentTool, ToolContext } from "../src/host.ts";
-import { answerText, fingerprint, judge } from "../src/answers.ts";
+import { answerText, fingerprint, judge, untouched } from "../src/answers.ts";
 import { decodeCardUrl } from "../src/card.ts";
 import { ImsgError } from "../src/imsg.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
@@ -843,6 +843,22 @@ describe("closing a card with its outcome", () => {
     assert.equal(after.result.actionId, shown.id, "the app draws an answered card's action in place of its buttons");
     assert.equal(after.exp, undefined);
     assert.deepEqual((await w.store.lookup(id))!.versions.at(-1)!.offers, [], "nothing left to tap");
+  });
+
+  test("closing, voiding, or failing to close a tapped card all show it was handled", async () => {
+    const now = async (w: Awaited<ReturnType<typeof open>>) => (await w.store.lookup(id))!;
+    const watch = async (w: Awaited<ReturnType<typeof open>>) => ({ cardId: id, updates: (await now(w)).updates, nextVersion: (await now(w)).nextVersion });
+    for (const how of ["close", "void", "fail"] as const) {
+      resetAfterReply();
+      const w = await open();
+      const at = await watch(w);
+      await w.store.register(id, { ...(await now(w)), answered: { n: 0, actionId: "approve-K7QM" } });
+      assert.equal(untouched(await now(w), at), true, "the tap itself changes nothing");
+      if (how === "fail") w.opts.failBalloon = "definite";
+      const d = await w.call("WAKE", "clawcards_update", how === "void" ? { id, void: true } : { id, outcome: { label: "Approved" } }, woken);
+      assert.equal(d.ok, how !== "fail", String(d.error));
+      assert.equal(untouched(await now(w), at), false, how);
+    }
   });
 
   test("a bad outcome is drawn as one, and a later outcome starts from the card as sent", async () => {

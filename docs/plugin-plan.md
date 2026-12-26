@@ -389,8 +389,14 @@ turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
   version, and a version takes one answer, so bringing back a card they had
   already tapped showed them buttons that did nothing. That's now refused, at the
   call and again when a queued update goes, and the agent is told what they
-  tapped. Still open: an answer whose turn crashes isn't told again, as the
-  gateway gives no receipt for that turn (OpenClaw 2026.10.4).
+  tapped.
+- **A tap whose turn crashed is told again.** OpenClaw 2026.10.4 gives no receipt
+  for the turn a tap starts, so a crash there lost the tap. Handling an answer
+  always shows on its card (closed, updated or voided), so ten minutes after the
+  tap the watcher looks: if the card is as it was, the agent is reminded once,
+  marked as a possible repeat. Not for a card that can't be updated, or an
+  uncertain answer, which the agent is told to ask about. A card that something
+  else updated meanwhile (live status) counts as handled.
 
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
