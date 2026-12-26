@@ -51,6 +51,14 @@ describe("the line a Mac shows under the summary", () => {
     assert.ok([...long].length <= 60);
   });
 
+  test("fits two lines of a Mac's bubble, how to answer included", () => {
+    const change = kv("Twelve chars", "twenty-two characters!"); // as long as an approval's change may be
+    assert.equal(macLine(card({ body: [change], actions: approve })), "Twelve chars: twenty-two characters! · Approve or Decline on iPhone, or reply here");
+    const long = macLine(card({ body: [{ type: "text", text: "word ".repeat(40) }], actions: approve }));
+    assert.match(long, /^(word )+word… · Approve or Decline on iPhone, or reply here$/);
+    assert.ok([...long].length <= 86, long);
+  });
+
   test("rows to pick from are named once; long button names make way", () => {
     assert.match(macLine(example("dinner-pick")), / · Pick on iPhone, or reply here$/);
     const row = (title: string) => ({ type: "row", title, action: title });
@@ -72,7 +80,7 @@ describe("the line a Mac shows under the summary", () => {
     for (const name of names) {
       const c = example(name);
       for (const line of [macLine(c), macLine(closedCard(c, "Done", false, 1).card)]) {
-        assert.ok(line && [...line].length <= 125, `${name}: ${line}`);
+        assert.ok(line && [...line].length <= 86, `${name}: ${line}`);
         assert.doesNotMatch(line, /[\r\n\t]|undefined|NaN|\[object| {2}| · · /, name);
       }
     }

@@ -833,7 +833,7 @@ describe("lead text", () => {
     assert.equal(d.guid, "GUID-2");
     assert.match(r.content[0]!.text, /Sent the text and card .*end this turn with exactly NO_REPLY/, "no message is waiting for a reply");
     const [text, balloon] = calls();
-    assert.match(balloon!.argv.find((a) => a.startsWith("--subcaption="))!, /Lark .*or reply here$/, "a Mac sees what the card says");
+    assert.match(balloon!.argv.find((a) => a.startsWith("--subcaption="))!, /6:45.*or reply here$/, "a Mac sees what the card says");
     assert.deepEqual(text!.argv, ["send-rich", "--json", "--no-dd-scan", "--chat=+15550000001", "--text=-- The details, in full."]);
     assert.equal(balloon!.argv[0], "send-balloon");
     assert.equal(flag(balloon!.argv, "--chat"), "+15550000001");

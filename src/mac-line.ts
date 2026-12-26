@@ -16,10 +16,15 @@ const text = (x: unknown): string => (typeof x === "string" ? x.replace(/\s+/g, 
 /** The parts that say something, joined. */
 const join = (parts: unknown[], by: string) => parts.map(text).filter(Boolean).join(by);
 
-/** Characters for the facts: with how to answer after them, about two lines of a bubble. */
+/**
+ * Characters for the whole line, "…" aside. A Mac's bubble was seen to show two
+ * lines of 41 to 48 (2026-12-26); a third wasn't seen, so nothing counts on one.
+ */
+const MAX_LINE = 82;
+/** Characters for the facts, when how to answer leaves that much. */
 const MAX_FACTS = 60;
 /** Characters for the buttons' names, before "Answer" stands in for them. */
-const MAX_LABELS = 36;
+const MAX_LABELS = 24;
 const ANSWERS = new Set(["confirm", "choice", "submit"]);
 
 /** What one node says, as short facts. Charts, tables and tabs say nothing in a line. */
@@ -95,16 +100,18 @@ export function macLine(card: Card): string {
   // Whole facts only, in order. "…" where some are left out, so a line never
   // passes for all of a card that says more.
   const shown: string[] = [];
-  let room = MAX_FACTS;
+  const how = howTo(card);
+  const most = Math.min(MAX_FACTS, how ? MAX_LINE - how.length - 3 : MAX_LINE);
+  let room = most;
   for (const fact of facts) {
     const length = [...fact].length;
     if (length > room) {
-      const cut = shown.length ? "" : [...fact].slice(0, MAX_FACTS - 1).join("").replace(/\s+\S*$/, "");
+      const cut = shown.length ? "" : [...fact].slice(0, most - 1).join("").replace(/\s+\S*$/, "");
       shown.push(`${cut}…`);
       break;
     }
     shown.push(fact);
     room -= length + 3;
   }
-  return [...shown, howTo(card)].filter(Boolean).join(" · ");
+  return [...shown, how].filter(Boolean).join(" · ");
 }
