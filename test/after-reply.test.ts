@@ -50,13 +50,15 @@ function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = 
   const store = memoryStore<SentCard>();
   const claims = memoryStore<{ outcome: "sent" | "expired" }>();
   const sent: { kind: "card" | "update"; summary: string }[] = [];
+  const details: string[] = [];
   const cards: Record<string, any>[] = [];
   let n = 0;
   const imsg = {
     async sendText() { return { guid: "T" }; },
-    async sendBalloon(r: { summary: string; url: string; replaceGuid?: string }) {
+    async sendBalloon(r: { summary: string; detail: string; url: string; replaceGuid?: string }) {
       if (opts.failBalloon) throw new ImsgError("imsg failed", { uncertain: opts.failBalloon === "uncertain" });
       sent.push({ kind: r.replaceGuid ? "update" : "card", summary: r.summary });
+      details.push(r.detail);
       if (r.url.length > 5) cards.push(decodeCardUrl(r.url)!);
       n += 1;
       return { guid: `G${n}`, session: "S" };
@@ -91,7 +93,7 @@ function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = 
   };
   const reply = (run: string, text: string) => outbox.replyPayload({ kind: "final", payload: { text }, sessionKey: SESSION, runId: run }, {});
   const delivered = (content: string, success = true, session = SESSION) => outbox.messageSent({ success, content, sessionKey: session }, {});
-  return { tools, advance, store, claims, sent, cards, logs, told, opts, outbox, call, start, reply, delivered, now: () => clock };
+  return { tools, advance, store, claims, sent, details, cards, logs, told, opts, outbox, call, start, reply, delivered, now: () => clock };
 }
 
 beforeEach(() => resetAfterReply());
@@ -716,6 +718,72 @@ describe("updates after the reply (D3e, D3f)", () => {
     assert.equal(after.versions.length, before.versions.length, "the same version, not a new one");
     assert.equal(after.versions.at(-1)!.led, true);
     assert.equal(after.updates, before.updates + 1);
+  });
+
+  test("a card they answered isn't brought back: its buttons would do nothing", async () => {
+    const { requesterSenderId: _, ...woken } = here;
+    for (const ctx of [here, woken]) {
+      resetAfterReply();
+      const w = await sentProposal();
+      const row = { ...(await w.store.lookup("approval-K7QM"))!, answered: { n: 0, actionId: "approve-K7QM" } };
+      await w.store.register("approval-K7QM", row);
+      const d = await w.call("R2", "clawcards_update", { template: "approval", vars }, ctx);
+      assert.equal(d.ok, false);
+      assert.match(String(d.error), /Nothing was sent: they already answered .*they tapped "Approve".*tell them their tap arrived.*new card/);
+      w.reply("R2", "Still open: [K7QM].");
+      w.delivered("Still open: [K7QM].");
+      await w.advance(AFTER_REPLY_MS);
+      assert.deepEqual(w.sent, []);
+      assert.deepEqual(await w.store.lookup("approval-K7QM"), row, "nothing recorded either");
+      const closed = await w.call("R3", "clawcards_update", { id: "approval-K7QM", outcome: { label: "Approved" } }, ctx);
+      assert.equal(closed.ok, true, String(closed.error));
+    }
+  });
+
+  test("nor is one they answer while it waits for the reply", async () => {
+    const w = await sentProposal();
+    assert.equal((await w.call("R2", "clawcards_update", { template: "approval", vars })).queued, true);
+    const row = { ...(await w.store.lookup("approval-K7QM"))!, answered: { n: 0, actionId: "approve-K7QM" } };
+    await w.store.register("approval-K7QM", row);
+    w.reply("R2", "Still open: [K7QM].");
+    w.delivered("Still open: [K7QM].");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.sent, []);
+    assert.deepEqual(await w.store.lookup("approval-K7QM"), row);
+    assert.deepEqual(w.told, [], "their tap has its own turn");
+    assert.ok(w.logs.some((l) => /answered while it waited/.test(l)));
+  });
+
+  test("an answer to an earlier version doesn't stop one that asks something new", async () => {
+    const w = world();
+    const card = exampleCard();
+    await w.call("R1", "clawcards_send", { card });
+    w.reply("R1", "Dinner?");
+    w.delivered("Dinner?");
+    await w.advance(AFTER_REPLY_MS);
+    await w.store.register(card.id, { ...(await w.store.lookup(card.id))!, answered: { n: 0, actionId: card.actions[0].id } });
+    card.body[0].subtitle = "They're full: pick again";
+    const d = await w.call("R2", "clawcards_update", { card });
+    assert.equal(d.ok, true, String(d.error));
+  });
+
+  test("on a Mac, the line under the summary follows the card: asked, then settled", async () => {
+    const w = world();
+    await w.call("R1", "clawcards_send", { template: "approval", vars });
+    w.reply("R1", "[K7QM] in full");
+    w.delivered("[K7QM] in full");
+    await w.advance(AFTER_REPLY_MS);
+    const { requesterSenderId: _, ...woken } = here;
+    await w.call("WAKE", "clawcards_update", { id: "approval-K7QM", outcome: { label: "Time moved" } }, woken);
+    await w.call("R2", "clawcards_update", { id: "approval-K7QM", outcome: { label: "Undone", tone: "bad" } });
+    w.reply("R2", "Undone.");
+    w.delivered("Undone.");
+    await w.advance(AFTER_REPLY_MS);
+    assert.deepEqual(w.details, [
+      "SY 101: 9:40 → 10:15 · Approve or Decline on iPhone, or reply here",
+      "✓ Time moved · SY 101: 9:40 → 10:15",
+      "Undone · SY 101: 9:40 → 10:15",
+    ]);
   });
 
   test("an update with buttons needs the reply to name the code; one that never goes leaves the card as they saw it", async () => {

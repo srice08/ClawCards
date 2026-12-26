@@ -11,8 +11,9 @@ import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext,
 import { ImsgError, type Imsg } from "./imsg.ts";
 import type { Outbox } from "./after-reply.ts";
 import { withCardLock } from "./locks.ts";
+import { macLine } from "./mac-line.ts";
 import { hasHidden } from "./hidden.ts";
-import { current, isStoreKey, keepVersions, storable, type CardVersion, type SentCard } from "./store.ts";
+import { current, isStoreKey, keepVersions, storable, usedUp, type CardVersion, type SentCard } from "./store.ts";
 import { parseChatTarget, type ChatTarget } from "./targets.ts";
 import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
 
@@ -64,9 +65,18 @@ export const MAX_TEXT = 8000;
 const textParam = {
   type: "string",
   description:
-    "Only for a card to another chat (`chat`): a plain message sent there just before the card. " +
-    "For the conversation you're in, leave it out: your reply is the text, and the card goes right after it.",
+    "A plain message sent just before the card, for a card that can't follow your reply: one to another chat (`chat`), " +
+    "or on a turn no message from them started (a tap, a forwarded email). Put there all they should read before tapping. " +
+    "When you're answering their message, leave it out: your reply is the text, and the card goes right after it.",
 };
+
+/**
+ * After a card and its text went at once. Without this, agents end the turn
+ * with a line that says only that the card is there.
+ */
+export const SAID_NOTE =
+  "Both are in the chat, and they are your answer: end this turn with exactly NO_REPLY and no other text. " +
+  "Don't write a line to say the card is ready, or that nothing is saved yet. Do write a message if something failed, or they need to know something neither says.";
 
 /** The most characters an outcome's label may have: it's drawn on one line. */
 const MAX_OUTCOME = 24;
@@ -271,7 +281,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         "Goes to the iMessage conversation you're in unless `chat` names another allowed chat. " +
         "Each card needs a new `id`; to change a sent card, use clawcards_update with the same id. " +
         "In the conversation you're in, the card waits and goes right after your reply: call this, then write your reply as usual " +
-        "(for a proposal or delete, the whole of it with its [CODE]); never reply NO_REPLY after it. " +
+        "(for a proposal or delete, the whole of it with its [CODE]); don't reply NO_REPLY unless the result says to. " +
         "Don't wait for the answer: a tap starts a new turn here with what they chose.",
       parameters: {
         type: "object",
@@ -345,7 +355,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             if (!reserved) return fail(idTaken(card.id, asOfNow(await deps.store().lookup(card.id), config)));
             const needs = rule?.includes;
             if (!outbox.queue(runId, ctx.sessionKey!, {
-              kind: "send", key: itemKey, cardId: card.id, target, url: packed.url, summary: card.summary, ...whom(ctx),
+              kind: "send", key: itemKey, cardId: card.id, target, url: packed.url, summary: card.summary, detail: macLine(card), ...whom(ctx),
               ...(needs !== undefined ? { needs } : {}),
             })) {
               await deps.store().delete(card.id);
@@ -439,7 +449,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           let sent;
           try {
             sent = await deps.imsg().sendBalloon(
-              { target, balloonId: config.balloonId, url: packed.url, summary: card.summary },
+              { target, balloonId: config.balloonId, url: packed.url, summary: card.summary, detail: macLine(card) },
               signal,
             );
           } catch (e) {
@@ -476,8 +486,14 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               ? " If this is a group chat, no one's answer will count until the owner sets plugins.entries.clawcards.config.owners."
               : "");
           const both = text === null ? "" : "the text and ";
-          const done = text === null ? "" : " Both are in the chat: don't repeat the text in your reply.";
-          return result(`Sent ${both}card "${card.id}".${done}${caveat}${await stillOpen(ctx, target.key, given.made, card.id).catch(() => "")}`, {
+          // Nobody's message is waiting for a reply here, so the text can be the
+          // whole of it. (A turn a message started has to end in one: after-reply.ts.)
+          const quiet = target.key === here?.key && !ctx.requesterSenderId;
+          const done = text === null ? ""
+            : quiet ? ` ${SAID_NOTE}`
+            : " Both are in the chat: don't repeat the text in your reply.";
+          // `done` last: it may end the turn, and the rest may ask for something first.
+          return result(`Sent ${both}card "${card.id}".${caveat}${await stillOpen(ctx, target.key, given.made, card.id).catch(() => "")}${done}`, {
             ok: true, cardId: card.id, guid: sent.guid, updatable: Boolean(sent.session), ...(text === null ? {} : { textGuid }),
           });
         });
@@ -627,6 +643,15 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           }
           const dead = deadButtons(prior, version, config, deps.answers());
           if (dead) return fail(dead);
+          if (usedUp(prior, version)) {
+            const tapped = last!.offers.find((o) => o.id === prior.answered!.actionId)?.label ?? prior.answered!.actionId;
+            return fail(
+              `Nothing was sent: they already answered card "${card.id}" as it is now (they tapped "${tapped}"), so another tap on it wouldn't count. ` +
+                "If you acted on that answer, close the card with an `outcome`. If you didn't, tell them their tap arrived and wasn't acted on, " +
+                "void this card (`id` and `void`: true), and ask again with a new card and a new id.",
+              { answered: prior.answered!.actionId },
+            );
+          }
           // Live status (no buttons before or after) shows as it happens, not after the reply.
           const status = !version.offers.length && !last?.offers.length;
           // What a later outcome starts from: the card with its buttons, or a
@@ -636,7 +661,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             // Recorded only when it goes, so one that never goes leaves the card as they see it.
             const needs = version.offers.length && prior.leadIncludes !== undefined ? prior.leadIncludes : undefined;
             if (!deps.outbox.queue(runId, ctx.sessionKey!, {
-              kind: "update", cardId: card.id, target, url, summary: card.summary, ...whom(ctx),
+              kind: "update", cardId: card.id, target, url, summary: card.summary, detail: macLine(card), ...whom(ctx),
               version, closing: version.offers.length === 0, base: number, ...(keep ? { card } : base ? { card: base } : {}), ...(needs !== undefined ? { needs } : {}),
             })) {
               return fail("Your reply is already going out, so this update can't follow it. Make it in a later turn.");
@@ -657,7 +682,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
           await store.register(card.id, next);
           try {
             await deps.imsg().sendBalloon(
-              { target, balloonId: config.balloonId, url, summary: card.summary, session: prior.session, replaceGuid: prior.guid },
+              { target, balloonId: config.balloonId, url, summary: card.summary, detail: macLine(card), session: prior.session, replaceGuid: prior.guid },
               signal,
             );
           } catch (e) {

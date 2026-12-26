@@ -370,6 +370,28 @@ queued for it, so the event says to reply then. OpenClaw 2026.10.4 allows it:
 the wake (`legacy.ts`) runs as a heartbeat, whose reply is optional, unlike a
 turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
 
+**4f. What a Mac shows, and no filler** — from reading a day of real use:
+
+- **A second line in the Mac's bubble.** Messages on a Mac draws a card as its
+  template captions, and only the caption (the summary) was filled in, so an
+  approval read as a bare title that never changed. `src/mac-line.ts` now
+  writes the line under it from the card itself, sent as `imsg send-balloon
+  --subcaption`: how the card stands ("✓ Approved"), its first facts, then how
+  to answer. Whole facts only, with "…" where some are left out. Unlike the
+  summary it's replaced with each update. The app icon beside it is still
+  blank: a card sent from an iPhone carries one in its payload (`ai`), and
+  imsg has no option for it.
+- **No line after the text and card.** On a turn no message started, the
+  proposal goes as the card's `text`, and the agent then ended with "The card is
+  ready for approval". The result now says those two are the whole answer: end
+  with `NO_REPLY` (allowed there, as in 4e).
+- **An answered card isn't brought back.** An unchanged update keeps the
+  version, and a version takes one answer, so bringing back a card they had
+  already tapped showed them buttons that did nothing. That's now refused, at the
+  call and again when a queued update goes, and the agent is told what they
+  tapped. Still open: an answer whose turn crashes isn't told again, as the
+  gateway gives no receipt for that turn (OpenClaw 2026.10.4).
+
 **5. Release v0.1.0**
 - CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
 - Tag; README install section:

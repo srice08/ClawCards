@@ -63,6 +63,15 @@ export type SentCard = {
 };
 
 /**
+ * Whether sending `version` would only show buttons that can't be answered any
+ * more: it's the version on show, and its one answer has been counted.
+ */
+export function usedUp(card: SentCard, version: CardVersion): boolean {
+  const last = card.versions?.at(-1);
+  return version.offers.length > 0 && last?.print === version.print && card.answered?.n === last.n;
+}
+
+/**
  * A record as it stands now. "sending" for longer than a send can take means
  * the gateway stopped in the middle: the card may have arrived.
  */
