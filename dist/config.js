@@ -1,0 +1,125 @@
+// Plugin config: plugins.entries.clawcards.config in openclaw.json. The
+// gateway validates it against openclaw.plugin.json's configSchema before
+// loading us; parseConfig repeats the checks so a bad value fails with a
+// message that says how to fix it, and fills in defaults.
+import { homedir } from "node:os";
+import { normalizeHandle, parseChatTarget } from "./targets.js";
+export const APP_NAME = "ClawCards";
+export const MESSAGES_BUNDLE_ID = "com.quietnebula.clawcards.messages";
+export const BALLOON_PREFIX = "com.apple.messages.MSMessageExtensionBalloonPlugin:";
+const where = "plugins.entries.clawcards.config";
+/** A path with a leading ~/ as the home folder. */
+export const expandHome = (path) => path.replace(/^~(?=\/)/, () => homedir());
+export function parseConfig(raw) {
+    const c = raw ?? {};
+    const problems = [];
+    const str = (key) => (typeof c[key] === "string" ? c[key].trim() : undefined);
+    let balloonId = str("balloonId");
+    const teamId = str("teamId");
+    if (balloonId) {
+        if (!balloonId.startsWith(BALLOON_PREFIX))
+            problems.push(`${where}.balloonId must start with ${BALLOON_PREFIX}`);
+    }
+    else if (teamId) {
+        if (!/^[A-Z0-9]{10}$/.test(teamId))
+            problems.push(`${where}.teamId must be the app's 10-character Apple Team ID`);
+        balloonId = `${BALLOON_PREFIX}${teamId}:${MESSAGES_BUNDLE_ID}`;
+    }
+    else {
+        problems.push(`set ${where}.teamId to the ClawCards app's Apple Team ID (or ${where}.balloonId)`);
+    }
+    const recipients = c.recipients ?? [];
+    if (!Array.isArray(recipients) || !recipients.every((r) => typeof r === "string" && r.trim())) {
+        problems.push(`${where}.recipients must be a list of chat targets`);
+    }
+    else {
+        for (const r of recipients) {
+            if (!parseChatTarget(r))
+                problems.push(`${where}.recipients: "${r}" isn't a chat target (a handle, chat_guid:…, chat_identifier:… or chat_id:<number>)`);
+            else if (/^dm:\d+$/.test(parseChatTarget(r).key))
+                problems.push(`${where}.recipients: "${r}" needs its country code (+1…)`);
+        }
+    }
+    const timeout = c.sendTimeoutSeconds ?? 30;
+    if (typeof timeout !== "number" || !(timeout >= 5 && timeout <= 300)) {
+        problems.push(`${where}.sendTimeoutSeconds must be a number from 5 to 300`);
+    }
+    const owners = c.owners ?? [];
+    // Messages names people by +<country code><number> or email. A number
+    // without the code never matches, and its answers would be dropped.
+    if (!Array.isArray(owners) || !owners.every((o) => typeof o === "string" && /^(\+\d+|[^\s;:]+@[^\s;:]+)$/.test(normalizeHandle(o)))) {
+        problems.push(`${where}.owners must be a list of phone numbers with their country code (+1…) or email addresses`);
+    }
+    const poll = c.pollSeconds ?? 2;
+    if (typeof poll !== "number" || !(poll >= 1 && poll <= 60)) {
+        problems.push(`${where}.pollSeconds must be a number from 1 to 60`);
+    }
+    const pinned = c.pinnedTemplates ?? [];
+    const pinnedOk = Array.isArray(pinned) && pinned.every((t) => typeof t === "object" && t !== null && !Array.isArray(t) &&
+        Object.keys(t).sort().join() === "path,sha256" &&
+        typeof t.path === "string" && t.path.trim() !== "" &&
+        typeof t.sha256 === "string" && /^[0-9a-fA-F]{64}$/.test(t.sha256));
+    if (!pinnedOk)
+        problems.push(`${where}.pinnedTemplates must be a list of {"path": "<file>", "sha256": "<64 hex digits>"}`);
+    if (problems.length)
+        return { ok: false, problems };
+    return {
+        ok: true,
+        config: {
+            balloonId: balloonId,
+            imsgPath: expandHome(str("imsgPath") || "imsg"),
+            recipients: recipients.map((r) => r.trim()),
+            sendTimeoutMs: timeout * 1000,
+            owners: owners.map((o) => o.trim()),
+            chatDbPath: expandHome(str("chatDbPath") || "~/Library/Messages/chat.db"),
+            pollMs: poll * 1000,
+            pinnedTemplates: pinned.map((t) => ({ path: t.path.trim(), sha256: t.sha256.toLowerCase() })),
+        },
+    };
+}
+/** openclaw.plugin.json's configSchema; test/plugin.test.ts checks they match. */
+export const configSchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+        teamId: {
+            type: "string",
+            pattern: "^[A-Z0-9]{10}$",
+            description: "Apple Team ID of the ClawCards app; the balloon id is built from it.",
+        },
+        balloonId: {
+            type: "string",
+            description: `Full balloon id, overriding teamId: ${BALLOON_PREFIX}<TEAMID>:<bundle id>.`,
+        },
+        imsgPath: {
+            type: "string",
+            description: "imsg binary (openclaw/imsg 0.22.0 or later, with `imsg launch` running). Default: imsg on PATH.",
+        },
+        recipients: {
+            type: "array",
+            items: { type: "string" },
+            description: "Chats a card may be sent to besides the iMessage conversation the agent is in: handles, chat_guid:…, chat_identifier:… or chat_id:….",
+        },
+        sendTimeoutSeconds: { type: "number", minimum: 5, maximum: 300, description: "Default 30." },
+        owners: {
+            type: "array",
+            items: { type: "string" },
+            description: "Phone numbers (with country code, +1…) or email addresses whose answers count when a card is sent to a group chat. In a direct chat, the person the card was sent to can answer.",
+        },
+        chatDbPath: { type: "string", description: "Messages' database, read for answers. Default ~/Library/Messages/chat.db." },
+        pollSeconds: { type: "number", minimum: 1, maximum: 60, description: "How often to look for answers. Default 2." },
+        pinnedTemplates: {
+            type: "array",
+            items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["path", "sha256"],
+                properties: {
+                    path: { type: "string", description: "A template file (JSON)." },
+                    sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "The file's sha256; the template is offered only while it matches." },
+                },
+            },
+            description: "The operator's card templates. The agent can use them but not change or delete them, and answers to their cards say so.",
+        },
+    },
+};
