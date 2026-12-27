@@ -220,7 +220,20 @@ export type Delivery = {
   agentId: string;
   sessionKey: string;
   deliveryContext?: DeliveryContext;
+  /**
+   * The card as it stood at the tap. Whatever the agent does about an answer
+   * shows on it, so one that's still like this may never have been handled.
+   * Absent when the agent wasn't asked to change the card.
+   */
+  watch?: { cardId: string; updates: number; nextVersion: number; voided?: true };
+  /** The agent is being told again because the card was left as it was. */
+  reminder?: true;
 };
+
+/** Whether nothing has been done to the card since the tap. */
+export function untouched(card: SentCard | undefined, watch: NonNullable<Delivery["watch"]>): boolean {
+  return card !== undefined && card.updates === watch.updates && (card.nextVersion ?? 1) === watch.nextVersion && !card.voided === !watch.voided;
+}
 
 /**
  * The closed card is the answer to a tap: a text saying the same is a second
@@ -284,5 +297,11 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
       : "Act on it, then reply in a message: this card can't be updated.",
   ].join("\n");
 }
+
+/** Says "may be a repeat", as REPEAT_NOTE does: an owner's rules may go by that. */
+export const REMINDER_NOTE =
+  "This is a reminder, and may be a repeat: you were told about ten minutes ago, and the card hasn't changed since, so that turn may have failed. " +
+  "If you already acted on it, don't again: only show the outcome on the card. If you're still working on it, or you asked them something and they haven't replied, end this turn with exactly NO_REPLY. " +
+  "Otherwise they've been waiting since they tapped: do what it says now, or ask them first if you can't tell whether you did and doing it twice would do harm.";
 
 export const REPEAT_NOTE = "This may be a repeat: an earlier delivery was cut short. If you already acted on it, don't again.";

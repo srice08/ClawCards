@@ -4,7 +4,7 @@
 // claimed and stored with its event text first, then delivered, then marked.
 // The read position only moves past rows that are settled.
 
-import { answerText, judge, REPEAT_NOTE, type Delivery, type TapRow, type Verdict } from "./answers.ts";
+import { answerText, judge, REMINDER_NOTE, REPEAT_NOTE, untouched, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
 import type { DeliveryContext, KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
 import { withCardLock } from "./locks.ts";
@@ -15,7 +15,7 @@ export const HOLD_MS = 60_000;
 const BATCH = 200;
 /** About a day. A refusal starts no turn, so trying again can't repeat anything. */
 const MAX_ATTEMPTS = 300;
-/** A failed turn is tried once more; it may already have acted. */
+/** A turn that failed, or left the card as it was, is tried once more; it may already have acted. */
 const MAX_TURNS = 2;
 /** Long enough for a short model outage to pass. */
 const TURN_RETRY_MS = 5 * 60_000;
@@ -198,6 +198,10 @@ export function createWatcher(deps: WatcherDeps) {
       tapGuid: row.guid, status: "pending", attempts: 0, turns: 0,
       text, agentId, sessionKey,
       ...(record!.deliveryContext ? { deliveryContext: record!.deliveryContext } : {}),
+      // Told to check with them first, the agent may rightly leave the card as it is.
+      ...(record!.session && !answer.uncertain && (!answer.superseded || answer.voided || answer.expired)
+        ? { watch: { cardId: record!.cardId, updates: record!.updates, nextVersion: record!.nextVersion ?? 1, ...(record!.voided ? { voided: true as const } : {}) } }
+        : {}),
     };
     // A row can be read again after a restart, when the card's versions have
     // changed: it keeps the claim it first counted for.
@@ -273,6 +277,17 @@ export function createWatcher(deps: WatcherDeps) {
     }
   }
 
+  /** Whether an answer's card is as it was at the tap. False when that can't be told: a needless reminder is worse than none. */
+  async function leftOpen({ watch }: Delivery): Promise<boolean> {
+    if (!watch) return false;
+    try {
+      return untouched(await deps.cards.lookup(watch.cardId), watch);
+    } catch (e) {
+      logger.warn(`clawcards: couldn't check on answered card ${watch.cardId}: ${message(e)}`);
+      return false;
+    }
+  }
+
   /**
    * Deliver one answer and follow it to the end of its turn. It runs on if
    * the service is restarted meanwhile (see inFlight).
@@ -302,7 +317,7 @@ export function createWatcher(deps: WatcherDeps) {
     try {
       // First, so that whatever stops us from here on leaves a trace.
       await save({ tried: true });
-      const receipt = deps.events.enqueueSessionEvent(p.repeat ? `${text}\n${REPEAT_NOTE}` : text, {
+      const receipt = deps.events.enqueueSessionEvent(p.repeat ? `${text}\n${p.delivery.reminder ? REMINDER_NOTE : REPEAT_NOTE}` : text, {
         agentId, sessionKey, createIfMissing: true, ...(deliveryContext ? { deliveryContext } : {}),
       });
       receipt.settled.catch(() => {}); // awaited below, if it's accepted
@@ -317,6 +332,17 @@ export function createWatcher(deps: WatcherDeps) {
         const status = await receipt.settled.then((o) => o.status, () => "failed" as const);
         if (status !== "failed") {
           if (status === "cancelled") await sleep(CANCEL_GRACE_MS);
+          if (status === "unknown" && (await leftOpen(p.delivery))) {
+            const card = `card ${p.delivery.watch!.cardId}`;
+            if (p.delivery.turns < MAX_TURNS) {
+              logger.warn(`clawcards: nothing has happened to ${card} since it was answered, so that turn may have failed: reminding the agent`);
+              p.dueAt = now();
+              await record({ status: "pending", reminder: true, dueAt: p.dueAt }, 2);
+              p.busy = false;
+              return;
+            }
+            logger.warn(`clawcards: ${card} is still as it was when it was answered, after telling the agent ${p.delivery.turns} times`);
+          }
           await record({ status: "delivered" }, 12);
           pending.delete(p.claim);
           return;
