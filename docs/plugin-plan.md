@@ -383,8 +383,13 @@ turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
   imsg has no option for it.
 - **No line after the text and card.** On a turn no message started, the
   proposal goes as the card's `text`, and the agent then ended with "The card is
-  ready for approval". The result now says those two are the whole answer: end
-  with `NO_REPLY` (allowed there, as in 4e).
+  ready for approval". The result now says those two are the whole answer. A turn
+  the plugin itself started (its message opens with `[ClawCards]`) ends with
+  `NO_REPLY`, allowed there as in 4e. Any other, such as a forwarded email that
+  another agent hands over, ends with one short line: OpenClaw 2026.10.4 requires
+  a reply there, so after `NO_REPLY` it asks the model again and the text goes
+  twice. 0.1.0-beta.14 asked for `NO_REPLY` on both. A tool isn't told what
+  started its turn, so the note leaves that to the agent, which can see it.
 - **An answered card isn't brought back.** An unchanged update keeps the
   version, and a version takes one answer, so bringing back a card they had
   already tapped showed them buttons that did nothing. That's now refused, at the
