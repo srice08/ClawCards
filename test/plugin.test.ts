@@ -8,13 +8,13 @@ import { describe, test } from "node:test";
 import { decodeCardUrl } from "../src/card.ts";
 import { configSchema, parseConfig } from "../src/config.ts";
 import type { AgentTool, PluginApi, PluginService, ToolContext, ToolFactory } from "../src/host.ts";
-import { resetAfterReply } from "../src/after-reply.ts";
+import { resetAfterReply, unsentText } from "../src/after-reply.ts";
 import { balloonArgs, createImsg, parseSendOutput } from "../src/imsg.ts";
 import plugin from "../src/index.ts";
-import { cardVersion } from "../src/answers.ts";
+import { answerText, cardVersion, type Answer } from "../src/answers.ts";
 import { keepVersions, memoryStore, type SentCard } from "../src/store.ts";
 import { parseChatTarget } from "../src/targets.ts";
-import { createToolFactory, TOOL_NAMES } from "../src/tools.ts";
+import { createToolFactory, SAID_NOTE, TOOL_NAMES } from "../src/tools.ts";
 import type { Config } from "../src/config.ts";
 import { createHash } from "node:crypto";
 import { approval, unpinned } from "./template-fixture.ts";
@@ -831,12 +831,27 @@ describe("lead text", () => {
     assert.equal(d.ok, true, String(d.error));
     assert.equal(d.textGuid, "GUID-1");
     assert.equal(d.guid, "GUID-2");
-    assert.match(r.content[0]!.text, /Sent the text and card .*end this turn with exactly NO_REPLY/, "no message is waiting for a reply");
+    const said = r.content[0]!.text;
+    assert.match(said, /Sent the text and card .*If a message starting \[ClawCards\] started this turn \(a tap, say\), end it with exactly NO_REPLY/);
+    assert.match(said, /If anything else did \(a forwarded email, say\), don't use NO_REPLY.*one short line/, "silence there has the model asked again");
     const [text, balloon] = calls();
     assert.match(balloon!.argv.find((a) => a.startsWith("--subcaption="))!, /6:45.*or reply here$/, "a Mac sees what the card says");
     assert.deepEqual(text!.argv, ["send-rich", "--json", "--no-dd-scan", "--chat=+15550000001", "--text=-- The details, in full."]);
     assert.equal(balloon!.argv[0], "send-balloon");
     assert.equal(flag(balloon!.argv, "--chat"), "+15550000001");
+  });
+
+  test("every turn the plugin starts opens with the words that let it end silently", () => {
+    const marker = SAID_NOTE.match(/starting (\S+) started this turn/)![1]!;
+    const record = { cardId: "a", summary: "Dinner", session: "S" } as SentCard;
+    const answer: Answer = { claim: "g#0", version: 0, superseded: false, uncertain: false, action: { id: "yes", label: "Yes" }, values: {}, sender: "+15550000001", group: false };
+    const item = { kind: "send", cardId: "a", summary: "Dinner" } as Parameters<typeof unsentText>[0][number]["item"];
+    for (const text of [
+      answerText(record, answer, 0),
+      answerText(record, { ...answer, voided: true }, 0),
+      answerText(record, { ...answer, expired: { onTime: "g#0" } }, 0),
+      unsentText([{ item, why: "imsg failed" }]),
+    ]) assert.ok(text.startsWith(marker), text.slice(0, 40));
   });
 
   test("only a card and text that are the whole answer end the turn quietly", async () => {

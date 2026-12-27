@@ -72,11 +72,16 @@ const textParam = {
 
 /**
  * After a card and its text went at once. Without this, agents end the turn
- * with a line that says only that the card is there.
+ * with a line that says only that the card is there. The tools can't see what
+ * started the turn, but the agent can: one this plugin started opens with
+ * [ClawCards] and may end silently. Any other may need a reply (OpenClaw
+ * 2026.10.4 does for one handed over by another agent): silence there has the
+ * model asked again, and the text goes twice.
  */
 export const SAID_NOTE =
-  "Both are in the chat, and they are your answer: end this turn with exactly NO_REPLY and no other text. " +
-  "Don't write a line to say the card is ready, or that nothing is saved yet. Do write a message if something failed, or they need to know something neither says.";
+  "Both are in the chat, and they are your answer. If a message starting [ClawCards] started this turn (a tap, say), end it with exactly NO_REPLY and no other text. " +
+  "If anything else did (a forwarded email, say), don't use NO_REPLY, or you may be asked again and say it all twice: end with one short line that repeats neither, only asking for their answer if you need one, with the card's code if it has one. " +
+  "Either way, don't say that the card is ready, or that nothing is saved yet. Do write a message if something failed, or they need to know something neither says.";
 
 /** The most characters an outcome's label may have: it's drawn on one line. */
 const MAX_OUTCOME = 24;
