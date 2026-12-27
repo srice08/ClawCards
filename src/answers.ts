@@ -301,7 +301,7 @@ export function answerText(record: SentCard, answer: Answer, sentAt: number): st
 /** Says "may be a repeat", as REPEAT_NOTE does: an owner's rules may go by that. */
 export const REMINDER_NOTE =
   "This is a reminder, and may be a repeat: you were told about ten minutes ago, and the card hasn't changed since, so that turn may have failed. " +
-  "If you already acted on it, don't again: only show the outcome on the card. If you're still working on it, end this turn with exactly NO_REPLY. " +
+  "If you already acted on it, don't again: only show the outcome on the card. If you're still working on it, or you asked them something and they haven't replied, end this turn with exactly NO_REPLY. " +
   "Otherwise they've been waiting since they tapped: do what it says now, or ask them first if you can't tell whether you did and doing it twice would do harm.";
 
 export const REPEAT_NOTE = "This may be a repeat: an earlier delivery was cut short. If you already acted on it, don't again.";

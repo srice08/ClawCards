@@ -1243,6 +1243,7 @@ describe("an answer nothing came of, on a gateway that can't say how a turn went
     await s.tick();
     assert.equal(s.events.length, 2);
     assert.match(s.events[1]!.text, reminder);
+    assert.match(s.events[1]!.text, /asked them something and they haven't replied, end this turn with exactly NO_REPLY/);
     assert.deepEqual(factsOf(s.events[1]!), factsOf(s.events[0]!));
     assert.deepEqual(s.events[1]!.options, s.events[0]!.options);
     for (let i = 0; i < 3; i++) await s.tick();
@@ -1273,7 +1274,10 @@ describe("an answer nothing came of, on a gateway that can't say how a turn went
     const fixed = await tapped(record({ session: "" }));
     const unsure = await tapped(record({ versions: [cardVersion(card(), 1)], nextVersion: 2 }), answered(card({ footer: "unknown to us" }), { actionId: "yes" }));
     assert.match(unsure.events[0]!.text, /not certain/);
-    for (const s of [gone, fixed, unsure]) {
+    const second = cardVersion(card({ footer: "changed since" }), 1);
+    const earlier = await tapped(record({ versions: [cardVersion(card(), 0), second], nextVersion: 2, updates: 1 }));
+    assert.match(earlier.events[0]!.text, /tapped an earlier version/);
+    for (const s of [gone, fixed, unsure, earlier]) {
       s.end();
       for (let i = 0; i < 3; i++) await s.tick();
       assert.equal(s.events.length, 1);

@@ -199,7 +199,7 @@ export function createWatcher(deps: WatcherDeps) {
       text, agentId, sessionKey,
       ...(record!.deliveryContext ? { deliveryContext: record!.deliveryContext } : {}),
       // Told to check with them first, the agent may rightly leave the card as it is.
-      ...(record!.session && !answer.uncertain
+      ...(record!.session && !answer.uncertain && (!answer.superseded || answer.voided || answer.expired)
         ? { watch: { cardId: record!.cardId, updates: record!.updates, nextVersion: record!.nextVersion ?? 1, ...(record!.voided ? { voided: true as const } : {}) } }
         : {}),
     };

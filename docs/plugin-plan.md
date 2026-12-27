@@ -395,7 +395,8 @@ turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
   always shows on its card (closed, updated or voided), so ten minutes after the
   tap the watcher looks: if the card is as it was, the agent is reminded once,
   marked as a possible repeat. Not for a card that can't be updated, or an
-  uncertain answer, which the agent is told to ask about. A card that something
+  answer the agent is told to check with them first (an uncertain one, or one to
+  an earlier version). A card that something
   else updated meanwhile (live status) counts as handled.
 
 **5. Release v0.1.0**
