@@ -85,9 +85,10 @@ function world(over: { recipients?: string[]; chatGuid?: (rowid: number) => Prom
     }
   };
   /** Someone in a chat answered a card, and until this is called a turn in the card's session is told of it. */
-  const answer = (cardId: string, chat: string, sessionKey: string, deliveryContext?: DeliveryContext) => {
-    inFlight.set(cardId, { done: Promise.resolve(), delivery: { tapGuid: "T", answered: { cardId, chatKey: `dm:${chat}` }, status: "accepted", attempts: 0, turns: 1, text: "", agentId: "main", sessionKey, deliveryContext } });
-    return () => void inFlight.delete(cardId);
+  const answer = (cardId: string, chat: string, sessionKey: string, deliveryContext?: DeliveryContext, over: object = {}) => {
+    const claim = `claim-${cardId}`;
+    inFlight.set(claim, { done: Promise.resolve(), delivery: { tapGuid: "T", answered: { cardId, chatKey: `dm:${chat}` }, status: "accepted", attempts: 0, turns: 1, text: "", agentId: "main", sessionKey, deliveryContext, ...over } });
+    return () => void inFlight.delete(claim);
   };
   return { store, sent, logs, run, send, update, refuses, allows, answer, setRecipients: (r: string[]) => void (config = configFor(r)) };
 }
@@ -234,6 +235,47 @@ describe("a turn told of an answer: it holds what they typed, so it acts for the
     }
   });
 
+  test("nor when the answer was stored by 1.0.0, which didn't note its chat", async () => {
+    const w = await both();
+    const watch = { cardId: "for-bob", updates: 0, nextVersion: 1 };
+    w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext, { answered: undefined, watch });
+    await w.refuses(woken(ANN));
+    assert.equal((await w.update(woken(ANN), close("for-bob"))).ok, true);
+  });
+
+  test("word of a card that didn't go isn't an answer: nothing in it is anyone's", async () => {
+    const w = await both();
+    w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext, { tapGuid: undefined, answered: undefined });
+    await w.allows(woken(ANN));
+  });
+
+  test("a card it sends to the conversation it replies in is its own, also when it's told again", async () => {
+    const w = await both();
+    const done = w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext);
+    await w.send(woken(ANN), { card: card("booking") });
+    assert.equal((await w.update(woken(ANN), { card: { ...card("booking"), footer: "60%" } })).ok, true);
+    await w.refuses(woken(ANN));
+    done();
+    const again = w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext);
+    assert.match((await w.run(woken(ANN), "clawcards_send", { card: card("booking") })).error!, /was already sent/);
+    again();
+    w.answer("bobs-other", BOB, SHARED, dm(ANN).deliveryContext);
+    assert.equal((await w.update(woken(ANN), close("booking"))).ok, false, "another answer's turn didn't send it");
+  });
+
+  test("the gateway's web chat isn't one, unless that's where the answer's turn replies", async () => {
+    const w = world({ recipients: [ANN, BOB] });
+    const web = { ...woken(SHARED), deliveryContext: { channel: "webchat", to: SHARED } };
+    await w.send(web, { chat: ANN });
+    await w.send(web, { card: card("for-bob"), chat: BOB });
+    w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext);
+    await w.allows(web);
+    for (const route of [web.deliveryContext, undefined]) {
+      w.answer("for-bob", BOB, SHARED, route);
+      await w.refuses(web);
+    }
+  });
+
   test("a card it sends is from the conversation that sent the first, if one did", async () => {
     for (const [route, from] of [[dm(ANN).deliveryContext, dm(ANN).deliveryContext], [undefined, undefined]] as const) {
       const w = await both();
@@ -276,9 +318,11 @@ describe("a run in no conversation, such as a scheduled job", () => {
     await w.send(job("1"), { card: card("for-bob"), chat: BOB });
     const done = w.answer("for-bob", BOB, job("1").sessionKey!);
     await w.refuses(job("1"));
+    await w.refuses(job("1", { sessionKey: "agent:main:cron:digest" }), "if the gateway leaves the run out");
+    await w.allows(job("2"), "another run isn't told of it");
     assert.equal((await w.update(job("1"), { id: "for-bob", void: true })).ok, true);
     done();
-    await w.allows(job("2"));
+    await w.allows(job("1"));
   });
 
   test("may not if someone's message started it: the session doesn't say whose", async () => {

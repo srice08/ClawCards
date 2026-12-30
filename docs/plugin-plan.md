@@ -426,8 +426,9 @@ its id.
   the conversation that sent it. The record keeps that conversation's route
   (`deliveryContext`), now for a card someone there had sent to another chat
   too, so its answers' turns also start there. Not for a heartbeat's card: its
-  route is only where someone last wrote. Both sides come from OpenClaw's tool
-  context, never from a parameter.
+  route is only where someone last wrote, so only the card's own chat can change
+  that one. Both sides come from OpenClaw's tool context, never from a parameter.
+  A group's threads count as one conversation.
 - The session isn't enough: OpenClaw's default (`session.dmScope` `main`) keeps
   everyone's direct messages in one. It decides only for a run no one's message
   started that is in no conversation or is a scheduled job's (each run of a job
@@ -435,11 +436,13 @@ its id.
 - A turn told of an answer replies in the sending conversation, but holds what
   the person typed into the card. So until that turn ends (`InFlight` in
   `src/watcher.ts`), a run in that session that no message started may change
-  only the answered card and others in its chat. Gateways before
-  `enqueueSessionEvent` don't say when the turn ends: there it's ten minutes.
-- On those gateways an answer can also be read in a turn someone else's message
-  started, if several people share the session. The agent is refused there, and
-  can close the card when it's reminded, in a turn of its own.
+  only the answered card, others in its chat, and what it sent itself. OpenClaw
+  doesn't tell a plugin which turn an event started, so while answers from
+  several chats are being told in one session, any of those cards can be closed.
+- Gateways before `enqueueSessionEvent` (2026.11.5) don't say when the turn ends:
+  there it's ten minutes. An answer can also be read there in a turn a message
+  started, which has that message's rights. If it was someone else's, the agent
+  can't close the answered card until it's reminded, in a turn of its own.
 - The iMessage channel names a direct chat by `chat_id:N` on some turns and by
   handle on others, so the two are compared through `chat.db`. If it can't be
   read, they count as different chats.
@@ -450,8 +453,10 @@ its id.
   cards: nothing has needed it.
 - Cards 1.0.0 sent to another chat have no route recorded, so only that chat can
   change them (and a job, its own).
-- Not changed: saved templates are shared by every agent and conversation on the
-  gateway. A pinned one can't be replaced (README "Trust model").
+- Not changed: in a group, anyone the agent answers can have it change the cards
+  there. `chatDbPath` is one Messages database, so a `chat_id:N` from an iMessage
+  account on another Mac isn't told apart. Saved templates are shared by every
+  agent and conversation on the gateway; a pinned one can't be replaced.
 
 **6. Later** — publish to npm; optional Claude Code plugin from the same repo
 (`.claude-plugin/plugin.json` reusing `skills/clawcards`, per Lobster's

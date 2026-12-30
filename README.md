@@ -106,10 +106,9 @@ Changing a card is limited too, since one agent may talk to several people. A
 card can be updated, closed or voided only by the agent that sent it, and only
 from the chat it's in or the conversation that sent it. A scheduled job can
 change the cards that job sent. An answer to a card counts as coming from the
-chat it was given in, so what someone types into a card can't change one in
-another chat. OpenClaw says where each request comes from, not the message or
-the agent. From anywhere else the agent is told only that it can't change that
-card.
+chat it was given in, with whatever they typed into the card. OpenClaw says
+where each request comes from, not the message or the agent. From anywhere else
+the agent is told only that it can't change that card.
 
 In a group chat, anyone the agent answers can ask it to change the cards there:
 `owners` limits only whose answers count.
@@ -119,6 +118,8 @@ If more than one person can message your agent:
 - Give each of them their own session, with OpenClaw's `session.dmScope` set to
   `"per-channel-peer"`. By default all direct messages share one, so the agent
   sees everyone's messages, and cards, together.
+- Use OpenClaw 2026.11.5 or later. Before it, the agent can get one person's
+  answer along with another's message, and the plugin can't tell them apart.
 - Pin the card templates that matter (`pinnedTemplates`). Ones an agent saves
   are shared by every agent and conversation on the gateway, and any of them can
   replace one.

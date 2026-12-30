@@ -48,6 +48,8 @@ export type SentCard = {
   queue?: { runId: string; key: string };
   /** The conversation it's from, whichever chat it went to: an answer's turn replies there. Absent if no one there asked for it (a heartbeat, a job). */
   deliveryContext?: DeliveryContext;
+  /** The answers its turn was being told of (claims, answers.ts): until that turn ends, it may change the card. */
+  sentWhile?: string[];
   /** Oldest first, as many of the newest as keepVersions keeps. */
   versions: CardVersion[];
   nextVersion: number;

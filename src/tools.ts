@@ -186,13 +186,17 @@ function replyRoute(ctx: ToolContext): DeliveryContext {
 /**
  * The conversation a route leads to, as a key to compare: an iMessage chat's own
  * key, else channel, account and address. Undefined for a run in none, such as
- * a scheduled job (some gateways then name a channel but no address).
+ * a scheduled job (some gateways then name a channel but no address). A group's
+ * threads are one conversation: the same people read them.
  */
 function conversation(route: DeliveryContext | undefined): string | undefined {
   if (!route?.channel || !route.to) return undefined;
   const chat = route.channel === "imessage" ? parseChatTarget(route.to) : null;
   return chat ? chat.key : JSON.stringify([route.channel, route.accountId || "default", route.to]);
 }
+
+/** The gateway's own chat page, with its address: whoever runs the gateway. */
+const isWebChat = (route: DeliveryContext | undefined) => route?.channel === "webchat" && !!route.to;
 
 /** Every run of a scheduled job is one session here: each run's key ends in its own ":run:<id>". */
 const jobSession = (key: string | undefined) => key?.replace(/:run:[^:]+$/, "");
@@ -250,16 +254,19 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
    *
    * A turn told of an answer replies where the card was sent from, but holds what
    * the person who answered typed, and that's worth a text from them in their own
-   * chat. So it may change the card they answered, and others in that chat.
+   * chat. So it may change the card they answered, others in that chat, and what
+   * it sent itself.
    */
   async function accessTo(card: SentCard, ctx: ToolContext): Promise<"chat" | "sender" | null> {
     // Fail closed: a missing agent id on either side matches only another missing one.
     if ((card.agentId ?? null) !== (ctx.agentId ?? null)) return null;
     const told = toldOf(ctx);
     if (told.length) {
-      if (told.some((d) => d.answered!.cardId === card.cardId)) return "chat";
-      // Several at once, from different chats: which of them this turn is about can't be told.
-      for (const d of told) if (!(await sameChat(d.answered!.chatKey, card.chatKey))) return null;
+      // With answers from several chats at once, which one this turn is about
+      // can't be told: it may close any of those cards, but change no others.
+      if (told.some(([, d]) => (d.answered?.cardId ?? d.watch?.cardId) === card.cardId)) return "chat";
+      if (told.some(([claim]) => card.sentWhile?.includes(claim))) return "sender";
+      for (const [, d] of told) if (!d.answered || !(await sameChat(d.answered.chatKey, card.chatKey))) return null;
       return "chat";
     }
     const here = conversation(ctx.deliveryContext);
@@ -271,10 +278,18 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     return here !== undefined && from !== undefined && (await sameChat(here, from)) ? "sender" : null;
   }
 
-  /** The answers this turn may have been started to tell of; none for one a message started. */
-  function toldOf(ctx: ToolContext): Delivery[] {
+  /**
+   * The answers this turn may have been started to tell of, by claim. OpenClaw
+   * doesn't say which turn an event started, so it's any the session is being
+   * told of now. None for a turn a message started, or one in the gateway's web
+   * chat when their replies go elsewhere.
+   */
+  function toldOf(ctx: ToolContext): [string, Delivery][] {
     if (ctx.requesterSenderId || !deps.inFlight) return [];
-    return [...deps.inFlight.values()].map((x) => x.delivery).filter((d) => d.answered && jobSession(d.sessionKey) === jobSession(ctx.sessionKey));
+    const web = isWebChat(ctx.deliveryContext);
+    return [...deps.inFlight].map(([claim, { delivery }]): [string, Delivery] => [claim, delivery]).filter(([, d]) =>
+      d.tapGuid !== undefined && (d.sessionKey === ctx.sessionKey || jobSession(d.sessionKey) === ctx.sessionKey) &&
+      !(web && d.deliveryContext && !isWebChat(d.deliveryContext)));
   }
 
   /**
@@ -286,7 +301,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   function askedHere(ctx: ToolContext): boolean {
     if (!conversation(ctx.deliveryContext)) return false;
     const told = toldOf(ctx);
-    return !!ctx.requesterSenderId || (told.length ? told.every((d) => d.deliveryContext) : ctx.deliveryContext?.channel === "webchat");
+    return !!ctx.requesterSenderId || (told.length ? told.every(([, d]) => d.deliveryContext) : isWebChat(ctx.deliveryContext));
   }
 
   /** The card these params give, filled from a template if they name one, where it came from, and its text rule. */
@@ -500,6 +515,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         const first: CardVersion = { ...cardVersion(card, 0), ...given.made, ...led };
         const dead = deadButtons({ chatKey: target.key, sessionKey: ctx.sessionKey }, first, config, deps.answers());
         if (dead) return fail(dead);
+        const told = toldOf(ctx);
 
         return lock(card.id, async () => {
           const store = deps.store();
@@ -510,6 +526,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
             ...(given.text?.includes !== undefined ? { leadIncludes: given.text.includes } : {}),
             ...(target.key === here?.key || askedHere(ctx) ? { deliveryContext: replyRoute(ctx) } : {}),
+            ...(told.length ? { sentWhile: told.map(([claim]) => claim) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0, card,
           });
           // If the gateway stops mid-send, this counts as "unknown" once a send
