@@ -11,11 +11,13 @@ import { deflateRawSync } from "node:zlib";
 import { cardVersion, fingerprint, judge, type Delivery, type TapRow } from "../src/answers.ts";
 import { cardUrl, decodeCardUrl, DEFLATE, PLAIN } from "../src/card.ts";
 import { openChatDb, payloadCard } from "../src/chatdb.ts";
-import type { PluginApi, PluginService, ToolFactory, AgentTool } from "../src/host.ts";
+import { parseConfig } from "../src/config.ts";
+import type { PluginApi, PluginService, ToolContext, ToolFactory, AgentTool } from "../src/host.ts";
 import plugin from "../src/index.ts";
 import { openStore, sessionEvents } from "../src/legacy.ts";
 import { payloadUrl } from "../src/payload.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
+import { createToolFactory } from "../src/tools.ts";
 import { createWatcher, HOLD_MS } from "../src/watcher.ts";
 
 const root = new URL("../", import.meta.url);
@@ -1131,6 +1133,39 @@ for (const gateway of ["current", "2026.10.4"] as const) test(`end to end on a $
   chat.tap({ url: answered(card(), { actionId: "no" }) });
   await new Promise((r) => setTimeout(r, 1300));
   assert.equal(events.length, 2, "nothing after stop");
+});
+
+test("a tap on a card sent to another chat starts its turn in the conversation that sent it, which can then close the card", async () => {
+  const s = setup([]);
+  const sent: string[] = [];
+  const imsg = { sendBalloon: async (r: { target: { raw: string } }) => (sent.push(r.target.raw), { guid: "CARD-1", session: "S" }) };
+  const parsed = parseConfig({ teamId: TEAM, recipients: [OWNER] });
+  assert.ok(parsed.ok);
+  const from = { channel: "telegram", to: "42", accountId: "default" };
+  // The woken turn: no one's message started it, and it has the route its event gave.
+  const run = async (name: string, params: object, ctx: ToolContext) => {
+    const tools = createToolFactory({
+      config: parsed.config, configProblems: [], store: () => s.stores.cards, templates: () => memoryStore(), pinned: () => new Map(), reserved: () => new Set(),
+      imsg: () => imsg as never, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} }, answers: () => true,
+      now: () => T0 * 1000,
+    })(ctx) as AgentTool[];
+    return (await tools.find((t) => t.name === name)!.execute("c", params)).details as { ok: boolean; error?: string };
+  };
+  const ctx = { agentId: "main", sessionKey: "agent:main:main" };
+  const { expanded: _, ...plain } = card({ body: [{ type: "header", title: "Dinner" }], actions: card().actions.slice(0, 2) }); // no inputs, so an outcome can close it
+  const first = await run("clawcards_send", { card: plain, chat: OWNER }, { ...ctx, requesterSenderId: "42", deliveryContext: from });
+  assert.equal(first.ok, true, first.error);
+  await s.tick();
+  s.chat.tap({ url: answered(plain, { actionId: "yes" }) });
+  await s.tick();
+  assert.equal(s.events.length, 1);
+  const route = s.events[0]!.options.deliveryContext as ToolContext["deliveryContext"];
+  assert.deepEqual(route, from);
+  const closing = { id: "dinner", outcome: { label: "Booked" } };
+  assert.equal((await run("clawcards_update", closing, { ...ctx, deliveryContext: { channel: "telegram", to: "43" } })).ok, false);
+  const closed = await run("clawcards_update", closing, { ...ctx, deliveryContext: route });
+  assert.equal(closed.ok, true, closed.error);
+  assert.deepEqual(sent, [OWNER, OWNER]);
 });
 
 describe("end to end: a queued card imsg can't send starts a turn that says so", () => {

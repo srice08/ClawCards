@@ -14,7 +14,7 @@ import { withCardLock } from "./locks.ts";
 import { macLine } from "./mac-line.ts";
 import { hasHidden } from "./hidden.ts";
 import { current, isStoreKey, keepVersions, storable, usedUp, type CardVersion, type SentCard } from "./store.ts";
-import { parseChatTarget, type ChatTarget } from "./targets.ts";
+import { chatKey, parseChatTarget, type ChatTarget } from "./targets.ts";
 import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update", "clawcards_template"] as const;
@@ -133,10 +133,10 @@ function pack(card: unknown): { url: string; card: Card } | ToolResult<Details> 
   }
 }
 
-function idTaken(id: string, prior: SentCard | undefined): string {
-  if (prior?.status === "queued") return `Card "${id}" is queued to go after your reply; use a new id for another card.`;
-  if (prior?.status === "sending") return `Card "${id}" is being sent right now; wait for that, or use a new id.`;
-  if (prior?.status === "unknown") {
+function idTaken(id: string, prior: SentCard): string {
+  if (prior.status === "queued") return `Card "${id}" is queued to go after your reply; use a new id for another card.`;
+  if (prior.status === "sending") return `Card "${id}" is being sent right now; wait for that, or use a new id.`;
+  if (prior.status === "unknown") {
     return `A card with id "${id}" may already have arrived (its send didn't confirm). Use a new id for a new card.`;
   }
   return `A card with id "${id}" was already sent. To change it, call clawcards_update with that id; for a new card, use a new id.`;
@@ -180,8 +180,25 @@ function replyRoute(ctx: ToolContext): DeliveryContext {
   return { channel, to, accountId, threadId };
 }
 
+/**
+ * The conversation a route leads to, as a key to compare: an iMessage chat's own
+ * key, else channel, account and address. Undefined for a run in none, such as
+ * a scheduled job (some gateways then name a channel but no address).
+ */
+function conversation(route: DeliveryContext | undefined): string | undefined {
+  if (!route?.channel || !route.to) return undefined;
+  const chat = route.channel === "imessage" ? parseChatTarget(route.to) : null;
+  return chat ? chat.key : JSON.stringify([route.channel, route.accountId || "default", route.to]);
+}
+
+/** Every run of a scheduled job is one session here: each run's key ends in its own ":run:<id>". */
+const jobSession = (key: string | undefined) => key?.replace(/:run:[^:]+$/, "");
+
 /** Whom to tell if what this turn queues doesn't go. */
 const whom = (ctx: ToolContext) => ({ ...(ctx.agentId !== undefined ? { agentId: ctx.agentId } : {}), deliveryContext: replyRoute(ctx) });
+
+/** Whether the operator lets cards go to this chat from other conversations. */
+const isRecipient = (key: string, config: Config) => config.recipients.some((r) => parseChatTarget(r)?.key === key);
 
 /** Why a card's buttons would do nothing, if they would. */
 function deadButtons(card: { chatKey: string; sessionKey?: string }, version: CardVersion, config: Config, answers: boolean): string | null {
@@ -199,6 +216,43 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
   const asOfNow = (card: SentCard | undefined, config: Config) => card && current(card, now(), sendingMs(config));
   const notConfigured = () =>
     fail(`ClawCards isn't configured yet, so it can't send: ${deps.configProblems.join("; ")}. Then restart the gateway.`);
+
+  /** A chat's key, by handle or guid where chat.db can say which chat a chat_id:N is. */
+  async function chatByName(key: string): Promise<string> {
+    const rowid = /^rowid:(\d+)$/.exec(key)?.[1];
+    if (rowid === undefined) return key;
+    try {
+      const guid = await deps.chatGuid(Number(rowid));
+      return guid ? chatKey(guid) : key;
+    } catch {
+      return key; // chat.db can't be read: then it matches only the same row id
+    }
+  }
+  /** Whether two conversation keys are one. OpenClaw names a direct chat by row id on some turns and by handle on others. */
+  const sameChat = async (a: string, b: string) => a === b || (await chatByName(a)) === (await chatByName(b));
+
+  /**
+   * What lets this call change a card that was sent: being in the "chat" the card
+   * is in, or in the conversation or job that sent it ("sender"). Null: nothing does.
+   *
+   * One agent can talk to several people, so being the agent that sent it isn't
+   * enough: nobody may get it to change or void a card in someone else's chat.
+   * Nor is being in the session that sent it, since a gateway may keep several
+   * people's direct messages in one (OpenClaw's default, `session.dmScope`
+   * "main"). The session decides only for a run in no conversation that no one's
+   * message started. All of it is the gateway's word, never the model's.
+   */
+  async function accessTo(card: SentCard, ctx: ToolContext): Promise<"chat" | "sender" | null> {
+    // Fail closed: a missing agent id on either side matches only another missing one.
+    if ((card.agentId ?? null) !== (ctx.agentId ?? null)) return null;
+    const here = conversation(ctx.deliveryContext);
+    if (here === undefined) {
+      return !ctx.requesterSenderId && card.sessionKey && jobSession(card.sessionKey) === jobSession(ctx.sessionKey) ? "sender" : null;
+    }
+    if (await sameChat(here, card.chatKey)) return "chat";
+    const from = conversation(card.deliveryContext);
+    return from !== undefined && (await sameChat(here, from)) ? "sender" : null;
+  }
 
   /** The card these params give, filled from a template if they name one, where it came from, and its text rule. */
   async function cardFrom(params: unknown): Promise<{ card: unknown; made: Made; text?: FilledTextRule } | ToolResult<Details>> {
@@ -221,6 +275,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     };
   }
 
+  /** Why a new card can't have this id. Of a card that isn't this conversation's, only that much. */
+  async function taken(id: string, ctx: ToolContext, config: Config): Promise<ToolResult<Details>> {
+    const prior = asOfNow(await deps.store().lookup(id), config);
+    return fail(prior && (await accessTo(prior, ctx)) ? idTaken(id, prior) : `The id "${id}" is taken; use a new one.`);
+  }
+
   /**
    * A line naming the pinned cards still waiting for an answer in this chat, for
    * the agent to void if the one it's sending replaces them. Never voided here:
@@ -231,12 +291,14 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     if (!made.pinned || !deps.config) return "";
     const config = deps.config;
     const t = now() / 1000;
-    const open = (await deps.store().entries()).map((e) => asOfNow(e.value, config)!).filter((c) => {
+    const waiting = (await deps.store().entries()).map((e) => asOfNow(e.value, config)!).filter((c) => {
       const last = c.versions?.at(-1);
       return c.cardId !== id && (c.status === "sent" || c.status === "unknown") && !c.voided && c.chatKey === chatKey && c.origin?.pinned
-        && (c.agentId ?? null) === (ctx.agentId ?? null)
         && !!last?.offers.length && c.answered?.n !== last.n && (last.exp === undefined || last.exp > t);
     });
+    // Only what this call could void: in another chat, others may have sent cards too.
+    const open: SentCard[] = [];
+    for (const c of waiting) if (await accessTo(c, ctx)) open.push(c);
     if (!open.length) return "";
     const ids = open.slice(-5).map((c) => c.cardId).join(", ");
     return ` Still open here: ${ids}. If this replaces ${open.length === 1 ? "it, void it" : "any, void those"} with clawcards_update (\`id\` and \`void\`: true).`;
@@ -318,8 +380,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (typeof p.chat === "string") {
           target = parseChatTarget(p.chat);
           if (!target) return fail(`"${p.chat}" isn't a chat target: use a handle, chat_guid:…, chat_identifier:… or chat_id:….`);
-          const allowed = config.recipients.map(parseChatTarget).some((r) => r?.key === target!.key);
-          if (target.key !== here?.key && !allowed) {
+          if (target.key !== here?.key && !isRecipient(target.key, config)) {
             return fail(`Cards can go to the current iMessage conversation or to the plugin's recipients; ${target.raw} is neither. The owner can add it to plugins.entries.clawcards.config.recipients.`);
           }
         }
@@ -357,7 +418,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             } finally {
               if (!reserved) outbox.releaseSend(runId);
             }
-            if (!reserved) return fail(idTaken(card.id, asOfNow(await deps.store().lookup(card.id), config)));
+            if (!reserved) return taken(card.id, ctx, config);
             const needs = rule?.includes;
             if (!outbox.queue(runId, ctx.sessionKey!, {
               kind: "send", key: itemKey, cardId: card.id, target, url: packed.url, summary: card.summary, detail: macLine(card), ...whom(ctx),
@@ -413,13 +474,13 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey,
             ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
             ...(given.text?.includes !== undefined ? { leadIncludes: given.text.includes } : {}),
-            ...(target.key === here?.key ? { deliveryContext: replyRoute(ctx) } : {}),
+            ...(conversation(ctx.deliveryContext) ? { deliveryContext: replyRoute(ctx) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0, card,
           });
           // If the gateway stops mid-send, this counts as "unknown" once a send
           // would have ended: the card may have arrived, and can be answered.
           const reserved = await store.registerIfAbsent(card.id, record("sending"));
-          if (!reserved) return fail(idTaken(card.id, asOfNow(await store.lookup(card.id), config)));
+          if (!reserved) return taken(card.id, ctx, config);
 
           let textGuid = "";
           if (text !== null) {
@@ -551,7 +612,16 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         return lock(card.id, async () => {
           const store = deps.store();
           const prior = asOfNow(await store.lookup(card.id), config);
-          if (!prior) return fail(`No sent card has id "${card.id}"; send it with clawcards_send first.`);
+          // Before anything else is said about it. Both get one answer, so it
+          // doesn't tell one chat what's in another.
+          const access = prior ? await accessTo(prior, ctx) : null;
+          if (!prior || !access) {
+            if (prior) deps.logger.warn(`clawcards: refused a change to card ${card.id}: it belongs to another conversation or agent`);
+            return fail(
+              `No card with id "${card.id}" can be changed from here: none was sent, or it belongs to another conversation. ` +
+              "Only the chat a card is in, or the conversation that sent it, can change it. For a new card, use clawcards_send with a new id.",
+            );
+          }
           const here = currentChat(ctx);
           const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
           let base: Record<string, unknown> | undefined; // what an outcome closes
@@ -582,15 +652,16 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             return fail(`Card "${card.id}" hasn't gone yet: it's queued to go after your reply, and can't be changed before then. Leave it, or update it in a later turn.`);
           }
           if (prior.status === "sending") return fail(`Card "${card.id}" is still being sent; try again in a moment.`);
-          // Fail closed: a missing agent id on either side matches only another missing one.
-          if ((prior.agentId ?? null) !== (ctx.agentId ?? null)) {
-            return fail(`Card "${card.id}" was sent by another agent; only it can update the card.`);
-          }
           // Before the next check: a card whose send didn't confirm may have
           // arrived, and then it can be answered.
           if (closing?.void) {
             await store.register(card.id, storable({ ...prior, voided: true }));
             return result(`Card "${card.id}" is void: nothing was sent, and a tap on it now approves nothing.`, { ok: true, cardId: card.id, voided: true });
+          }
+          // From elsewhere an update is one more send to that chat, so the
+          // operator's list still decides, unless the card was sent where it is.
+          if (access === "sender" && conversation(prior.deliveryContext) !== prior.chatKey && !isRecipient(prior.chatKey, config)) {
+            return fail(`Card "${card.id}" can't be updated from here: its chat isn't one of the plugin's recipients any more. You can still void it (\`id\` and \`void\`: true).`);
           }
           if (prior.status === "unknown") {
             return fail(`Card "${card.id}" can't be updated: its send didn't confirm, so there's nothing to replace. Send a new card with a new id, and void this one (\`id\` and \`void\`: true) in case it arrived.`);
