@@ -11,13 +11,12 @@ then approved, then done).
 
 ## Status
 
-**Beta.** The plugin works end to end with the App Store app.
-Expect changes between beta releases.
+The plugin is 1.0 and the app is on the App Store. They work together end to end.
 
 | Part | State |
 |---|---|
 | The card format: JSON Schema, [card-writing guide](docs/cards.md), examples, frozen wire fixtures | This repo |
-| The OpenClaw plugin: sends and updates cards, reads taps, and brings a [skill](skills/clawcards/SKILL.md) that teaches the agent to design cards | This repo, [beta releases](https://github.com/srice08/ClawCards/tags) ([plan](docs/plugin-plan.md)) |
+| The OpenClaw plugin: sends and updates cards, reads taps, and brings a [skill](skills/clawcards/SKILL.md) that teaches the agent to design cards | This repo, [releases](https://github.com/srice08/ClawCards/tags) ([plan](docs/plugin-plan.md)) |
 | The iPhone app that draws cards | [On the App Store](https://apps.apple.com/us/app/clawcards/id6842279747), free |
 
 ## Quickstart
@@ -36,20 +35,22 @@ You need:
   Security), so it can read the answers;
 - the [ClawCards app](https://apps.apple.com/us/app/clawcards/id6842279747) on the iPhone that receives the cards.
 
-**1. Install the plugin** from a release tag. Pick the newest from the
-[tags](https://github.com/srice08/ClawCards/tags); a branch won't do, since
-only tags carry the compiled code.
+**1. Install the plugin** from [ClawHub](https://docs.openclaw.ai/clawhub):
 
 ```bash
-openclaw plugins install git:github.com/srice08/ClawCards@<tag>
+openclaw plugins install clawhub:@srice08/clawcards
 ```
 
-Up to 0.1.0-beta.15, the plugin also needs the app's Team ID. Later releases
-have it built in:
+Or from this repo, at a [release tag](https://github.com/srice08/ClawCards/tags).
+A branch won't do, since only tags carry the compiled code:
 
 ```bash
-openclaw config set plugins.entries.clawcards.config.teamId "57XDD4HMEP"
+openclaw plugins install git:github.com/srice08/ClawCards@v1.0.0
 ```
+
+Newer OpenClaw versions show what the plugin adds (its tools, skill and
+command) and ask you to accept it. For the install from this repo, they first
+ask whether you trust a source outside ClawHub.
 
 If your config has a `plugins.allow` list, `clawcards` must be on it.
 
@@ -100,6 +101,9 @@ in the same chat. Who answered comes from the sender and the chat, never from
 anything inside the card's payload. The plugin enforces this: a result
 counts only from the chat the card was sent to, only for a card this agent
 sent, only before the card expires, and only once for each version of it.
+
+The plugin remembers a card for 30 days after it was last sent or updated. A tap
+after that is ignored, and the agent isn't told.
 
 ## Testing on a real iPhone
 

@@ -329,7 +329,9 @@ with no actions and the outcome as a badge.
 
 **Something to open.** A `local` action opens an `https:`, `maps:` or `tel:` link
 on the phone, for directions, a booking page or a number to call. It sends no
-answer.
+answer. An `https:` link opens in another app only if that app is installed and
+accepts that exact link. Otherwise it opens in the browser, so don't promise
+the app.
 
 ## Components
 

@@ -205,7 +205,18 @@ describe("manifest", () => {
   test("package.json points the gateway at the entry, source and built", () => {
     assert.deepEqual(pkg.openclaw.extensions, ["./src/index.ts"]);
     assert.deepEqual(pkg.openclaw.runtimeExtensions, ["./dist/index.js"]);
-    for (const f of ["dist", "schema", "renderer.json", "openclaw.plugin.json", "skills"]) assert.ok(pkg.files.includes(f), f);
+    for (const f of ["assets/icon.png", "dist", "schema", "renderer.json", "openclaw.plugin.json", "skills"]) assert.ok(pkg.files.includes(f), f);
+  });
+
+  test("package.json has what ClawHub needs, and the README installs that package and version", () => {
+    assert.match(pkg.name, /^@[a-z0-9-]+\/clawcards$/);
+    assert.match(pkg.openclaw.build.openclawVersion, /^\d{4}\.\d+\.\d+$/);
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    assert.ok(readme.includes(`openclaw plugins install clawhub:${pkg.name}\n`));
+    assert.ok(readme.includes(`ClawCards@v${pkg.version}\n`));
+    const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+    assert.deepEqual([lock.name, lock.version, lock.packages[""].version], [pkg.name, pkg.version, pkg.version]);
+    assert.ok(readFileSync(new URL("../assets/icon.png", import.meta.url)).length <= 512 * 1024);
   });
 });
 
