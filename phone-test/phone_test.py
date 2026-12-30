@@ -59,6 +59,7 @@ SPARE = 4                    # messages a run may send beyond its plan, for repe
 POLL_SECONDS = 2
 ANSWER_KINDS = ("confirm", "choice", "submit")   # the actions that send an answer
 
+DEFAULT_TEAM_ID = "57XDD4HMEP"   # the App Store app's; the same as in src/config.ts
 TEMPLATE = {"teamId": "", "phones": {"nickname": ""}, "imsg": "", "chatDb": ""}
 BLANK = ("If it's blank: force-quit Messages on the iPhone, open it again, and run `retry`. "
          "If it never shows, run `record fail` with what they see.")
@@ -134,11 +135,13 @@ def load_settings():
     except json.JSONDecodeError as e:
         raise Stop(f"{path} isn't valid JSON (line {e.lineno}).") from None
     if not isinstance(raw, dict) or not isinstance(raw.get("phones"), dict):
-        raise Stop(f'{path} needs "teamId" and "phones".')
+        raise Stop(f'{path} needs "phones".')
     wrong = []
-    team = raw.get("teamId")
+    team = raw.get("teamId", "")
+    if team == "":
+        team = DEFAULT_TEAM_ID
     if not isinstance(team, str) or not re.fullmatch(r"[A-Z0-9]{10}", team):
-        wrong.append('"teamId" must be the ClawCards app\'s 10-character Apple Team ID')
+        wrong.append('"teamId" must be the ClawCards app\'s 10-character Apple Team ID, or empty for the App Store app')
     phones = {}
     for name, value in raw["phones"].items():
         # The name is printed, so it mustn't be a number itself.
@@ -611,6 +614,15 @@ def init(args):
         if isinstance(value, str) and value:
             made[key] = value
             taken.append(f'"{key}"')
+    # The plugin puts balloonId before teamId, so a test must go to the same app.
+    balloon = openclaw_config("plugins", "entries", "clawcards", "config", "balloonId")
+    if isinstance(balloon, str) and balloon.strip():
+        team = re.fullmatch(re.escape(BALLOON).replace(r"\{\}", "([A-Z0-9]{10})"), balloon.strip())
+        if not team:
+            raise Stop("OpenClaw's ClawCards config has a balloonId for another app, and a phone test can only send to the ClawCards app's own bundle id.")
+        made["teamId"] = team[1]
+        if '"teamId"' not in taken:
+            taken.append('"teamId"')
     if args.phone:
         # Who may message an agent isn't who agreed to get test cards, so never pick one of several.
         allowed = openclaw_config("channels", "imessage", "allowFrom")
@@ -622,10 +634,10 @@ def init(args):
         taken.append(f'the one number it takes iMessages from, as "{one_line(args.phone)}"')
     write_private(path, json.dumps(made, indent=2) + "\n")
     say("OK", f"made {path}" + (f", with {', '.join(taken)} from OpenClaw's config" if taken else ""))
-    if made["teamId"] and args.phone:
+    if args.phone:
         say("THEN", "check")
         return
-    say("ASK", "Whoever owns this Mac fills in the rest by hand: the app's Team ID if it's empty, and a nickname and number for each phone "
+    say("ASK", "Whoever owns this Mac fills in the rest by hand: a nickname and number for each phone "
                "whose owner agreed to get test cards. An agent mustn't choose or change a phone.")
 
 

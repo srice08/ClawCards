@@ -11,14 +11,14 @@ then approved, then done).
 
 ## Status
 
-**Beta.** The plugin works end to end with the TestFlight build of the app.
+**Beta.** The plugin works end to end with the App Store app.
 Expect changes between beta releases.
 
 | Part | State |
 |---|---|
 | The card format: JSON Schema, [card-writing guide](docs/cards.md), examples, frozen wire fixtures | This repo |
 | The OpenClaw plugin: sends and updates cards, reads taps, and brings a [skill](skills/clawcards/SKILL.md) that teaches the agent to design cards | This repo, [beta releases](https://github.com/srice08/ClawCards/tags) ([plan](docs/plugin-plan.md)) |
-| The iPhone app that draws cards | TestFlight; not on the App Store yet |
+| The iPhone app that draws cards | [On the App Store](https://apps.apple.com/us/app/clawcards/id6842279747), free |
 
 ## Quickstart
 
@@ -34,7 +34,7 @@ You need:
   before you decide;
 - Full Disk Access for whatever runs the gateway (System Settings > Privacy &
   Security), so it can read the answers;
-- the ClawCards app on the iPhone that receives the cards.
+- the [ClawCards app](https://apps.apple.com/us/app/clawcards/id6842279747) on the iPhone that receives the cards.
 
 **1. Install the plugin** from a release tag. Pick the newest from the
 [tags](https://github.com/srice08/ClawCards/tags); a branch won't do, since
@@ -44,17 +44,9 @@ only tags carry the compiled code.
 openclaw plugins install git:github.com/srice08/ClawCards@<tag>
 ```
 
-**2. Say which app to send to.** Cards are addressed by the app's Apple Team
-ID. It isn't built into the plugin yet: if you're in the beta and don't have
-it, [open an issue](https://github.com/srice08/ClawCards/issues).
-
-```bash
-openclaw config set plugins.entries.clawcards.config.teamId "<TEAMID>"
-```
-
 If your config has a `plugins.allow` list, `clawcards` must be on it.
 
-**3. Restart and check.** The doctor sends nothing; it says what is missing
+**2. Restart and check.** The doctor sends nothing; it says what is missing
 and how to fix it.
 
 ```bash
@@ -62,21 +54,21 @@ openclaw gateway restart
 openclaw clawcards doctor
 ```
 
-**4. Try it.** In your iMessage conversation with the agent, ask: "Send me a
+**3. Try it.** In your iMessage conversation with the agent, ask: "Send me a
 test card with two buttons."
 
 ### Settings
 
-All under `plugins.entries.clawcards.config`. Only `teamId` is required.
+All under `plugins.entries.clawcards.config`. None is required.
 
 | Setting | What it does |
 |---|---|
-| `teamId` | The app's Apple Team ID. `balloonId` gives the whole balloon id instead. |
 | `owners` | In a group chat, only these people's answers count: phone numbers with country code, or email addresses. Without it, cards with buttons aren't sent to groups. In a direct chat, the person you're talking to can always answer. |
 | `recipients` | Other chats the agent may send cards to, besides the conversation it's in. |
 | `imsgPath` | The full path of `imsg`, if it isn't on the gateway's `PATH`. A gateway run as a service often has a shorter one than your terminal. |
 | `chatDbPath` | Messages' database. Default `~/Library/Messages/chat.db`. |
 | `sendTimeoutSeconds`, `pollSeconds` | How long a send may take (30), and how often to look for answers (2). |
+| `teamId` | Only if you build the app yourself: your Apple Team ID. Cards go to the App Store app without it. `balloonId` gives the whole balloon id instead. |
 | `pinnedTemplates` | Card templates the agent can use but not change: a list of `{path, sha256}`. |
 
 ## How it works

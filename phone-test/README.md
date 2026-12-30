@@ -22,7 +22,6 @@ to get test cards.
 | [openclaw/imsg](https://github.com/openclaw/imsg) 0.22.0 or later, connected with `imsg launch` | It sends the cards. |
 | **System Integrity Protection (SIP) turned off** | `imsg launch` can't connect to Messages while it's on. |
 | Full Disk Access for the app you run this in | To read the answers. |
-| The ClawCards app's Apple Team ID | Cards are addressed by it. If you're in the beta and don't have it, [open an issue](https://github.com/srice08/ClawCards/issues). |
 | Python 3.9 or later | macOS's own `python3` will do. |
 
 **Think before you turn SIP off.** It stops software, even with your password,
@@ -42,12 +41,12 @@ python3 phone-test/phone_test.py init
 ```
 
 It makes `~/.clawcards/phone-test/settings.json`. If OpenClaw is set up on this
-Mac with the ClawCards plugin, the Team ID and any unusual paths are copied from
+Mac with the ClawCards plugin, any unusual paths are copied from
 its config. Fill in the rest **by hand**:
 
 ```json
 {
-  "teamId": "ABCDE12345",
+  "teamId": "",
   "phones": {"robin": "+15551234567"},
   "imsg": "",
   "chatDb": ""
@@ -56,7 +55,8 @@ its config. Fill in the rest **by hand**:
 
 `phones` are the only ones a test can go to. Name each with a nickname: that's
 what gets printed, never the number. Leave `imsg` and `chatDb` empty unless
-they're somewhere unusual. The file is in your home folder, not the repo, so it
+they're somewhere unusual, and `teamId` empty unless the phone has your own
+build of the app. The file is in your home folder, not the repo, so it
 can't be committed.
 
 If the only phone your OpenClaw agent takes iMessages from is the one to test,
@@ -158,7 +158,7 @@ General > Sharing > Remote Login > Allow full disk access for remote users.
 | What you see | Try |
 |---|---|
 | A card is blank or gray on the phone | Force-quit Messages on the iPhone, open it again, then `retry`. It's common right after the app updates. |
-| Only text shows, no card | The iPhone has no ClawCards app, or the Team ID in the settings isn't that app's. |
+| Only text shows, no card | The iPhone has no ClawCards app, or `teamId` in the settings isn't empty and isn't that app's. |
 | `imsg refused to send` | `check`; and make sure the conversation exists. |
 | They tapped, and it still says `WAITING` | The phone may send from another address than the one in the settings. The report says so if that happened: put that address in the settings, by hand. |
 

@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { decodeCardUrl } from "../src/card.ts";
-import { configSchema, parseConfig } from "../src/config.ts";
+import { DEFAULT_TEAM_ID, configSchema, parseConfig } from "../src/config.ts";
 import type { AgentTool, PluginApi, PluginService, ToolContext, ToolFactory } from "../src/host.ts";
 import { resetAfterReply, unsentText } from "../src/after-reply.ts";
 import { balloonArgs, createImsg, parseSendOutput } from "../src/imsg.ts";
@@ -153,7 +153,7 @@ describe("manifest", () => {
 
   test("reads answers only when configured, starting with the gateway", async () => {
     assert.deepEqual(load(configured).services, ["clawcards-answers"]);
-    assert.deepEqual(load({}).services, []);
+    assert.deepEqual(load({ teamId: "abc" }).services, []);
     const old = load(configured, {});
     assert.deepEqual(old.errors, [], "nothing read from the runtime at register");
     await old.started[0]!.start();
@@ -220,6 +220,25 @@ describe("config", () => {
     });
   });
 
+  test("needs no settings: cards go to the App Store app", () => {
+    const app = `com.apple.messages.MSMessageExtensionBalloonPlugin:${DEFAULT_TEAM_ID}:com.quietnebula.clawcards.messages`;
+    assert.match(DEFAULT_TEAM_ID, /^[A-Z0-9]{10}$/);
+    for (const raw of [undefined, {}, { imsgPath: "imsg" }]) {
+      const parsed = parseConfig(raw);
+      assert.ok(parsed.ok);
+      assert.equal(parsed.config.balloonId, app);
+    }
+    const own = parseConfig({ balloonId: BALLOON });
+    assert.ok(own.ok && own.config.balloonId === BALLOON, "another build's balloon id still wins");
+  });
+
+  test("a bad team or balloon id is refused, never replaced by the default", () => {
+    for (const raw of [{ teamId: "abc" }, { teamId: "" }, { teamId: 5 }, { balloonId: 5 }]) {
+      const parsed = parseConfig(raw);
+      assert.ok(!parsed.ok && parsed.problems.length === 1, JSON.stringify(raw));
+    }
+  });
+
   test("a path may start with ~", () => {
     const parsed = parseConfig({ teamId: TEAM, imsgPath: "~/bin/imsg", chatDbPath: "~/chat.db" });
     assert.ok(parsed.ok);
@@ -228,9 +247,7 @@ describe("config", () => {
     assert.ok(other.ok && other.config.imsgPath === "/opt/~/imsg");
   });
 
-  test("says what to set when something is missing or wrong", () => {
-    const missing = parseConfig(undefined);
-    assert.ok(!missing.ok && /teamId/.test(missing.problems[0]!));
+  test("says what to set when something is wrong", () => {
     const bad = parseConfig({ teamId: "abc", recipients: "me", sendTimeoutSeconds: 1, balloonId: "" });
     assert.ok(!bad.ok);
     assert.equal(bad.problems.length, 3);
@@ -464,9 +481,9 @@ describe("clawcards_send", () => {
     assert.match(String(d.error), /isn't iMessage/);
   });
 
-  test("explains the missing config instead of sending", async () => {
+  test("explains a wrong config instead of sending", async () => {
     resetCalls();
-    const { tools, warnings } = load({});
+    const { tools, warnings } = load({ teamId: "abc" });
     const d = await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
     assert.equal(d.ok, false);
     assert.match(String(d.error), /isn't configured yet.*teamId/);

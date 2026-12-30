@@ -1,6 +1,7 @@
 # Plan: the ClawCards OpenClaw plugin
 
-Status: draft, 2026-12-14. Pairs with the ClawCards iOS app (TestFlight).
+Status: draft, 2026-12-14. Pairs with the ClawCards iOS app, on the App Store
+since 2026-12-29.
 
 ## Why a plugin (and a skill inside it)
 
@@ -63,7 +64,7 @@ payload never decides who answered; labels and values come from our record.
 
 ```json5
 {
-  teamId: "ABCDE12345",       // the app's Apple Team ID; balloon id = MSMessageExtensionBalloonPlugin:<teamId>:com.quietnebula.clawcards.messages
+  // teamId: "ABCDE12345",    // only for your own build of the app; balloon id = MSMessageExtensionBalloonPlugin:<teamId>:com.quietnebula.clawcards.messages
   // balloonId: "...",        // full override instead of teamId
   imsgPath: "imsg",           // imsg >= 0.22.0, with `imsg launch` running
   recipients: [],             // chats a card may go to besides the current iMessage conversation
@@ -74,9 +75,11 @@ payload never decides who answered; labels and values come from our record.
 }
 ```
 
-The Team ID is kept out of the public repos (the iOS project keeps it in a
-gitignored xcconfig), so it's config, not a built-in default. The app's
-onboarding can show the exact config to paste.
+Nothing is required. The App Store app's Team ID is the default
+(`DEFAULT_TEAM_ID` in `src/config.ts`, and the same in
+`phone-test/phone_test.py`): it's in every copy of the app, so it isn't a
+secret. A value that's set but wrong is refused, never replaced by the default,
+so cards don't quietly go to another app.
 
 **Sending is limited** to the iMessage conversation the agent is in, or a
 chat listed in `recipients`, so a prompt-injected agent can't send cards to

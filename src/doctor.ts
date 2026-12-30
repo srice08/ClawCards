@@ -86,7 +86,7 @@ export async function doctor(raw: Record<string, unknown> | undefined, deps: Doc
 
   // What else is wrong still shows while the config is incomplete.
   const text = (key: string) => (typeof raw?.[key] === "string" ? { [key]: raw[key] } : {});
-  const paths = parsed.ok ? parsed : parseConfig({ teamId: "0000000000", ...text("imsgPath"), ...text("chatDbPath") });
+  const paths = parsed.ok ? parsed : parseConfig({ ...text("imsgPath"), ...text("chatDbPath") });
   if (paths.ok) {
     checks.push(...(await imsgChecks(paths.config.imsgPath, !paths.config.imsgPath.includes("/"), deps)));
     try {

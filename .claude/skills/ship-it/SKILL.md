@@ -24,8 +24,8 @@ renderer. Cards and wiring for one deployment belong in that deployment.
      ones decode to the same JSON, since zlib builds differ). Change both
      together.
    - Don't change the wire media type `application/vnd.lobster.card+deflate`.
-   - Everything stays synthetic: no real handles, chat ids, message text,
-     `chat.db` rows, or the app's Team ID.
+   - Everything stays synthetic: no real handles, chat ids, message text
+     or `chat.db` rows.
 3. **Catch up:** `git fetch origin && git rebase origin/main`.
 4. **Check:** `npm ci` once, then `bash scripts/check.sh`. Fix every `FAIL`.
    Read the counts and the `SUMMARY` line: a check that ran nothing didn't
@@ -46,7 +46,7 @@ renderer. Cards and wiring for one deployment belong in that deployment.
    one yes covers the plan it shows.
 6. **Review:** run `/code-review` on the diff and fix what it finds, each
    fix with a test.
-7. **Never print** handles, chat ids, message text or the Team ID: not in
+7. **Never print** handles, chat ids or message text: not in
    output, PR text or screenshots.
    **Keep the owner's deployment out of the repo** as well: this repo is
    public, and commits, PR text and its edit history stay public. Don't name

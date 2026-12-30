@@ -33,7 +33,7 @@
       "teamId": {
         "type": "string",
         "pattern": "^[A-Z0-9]{10}$",
-        "description": "Apple Team ID of the ClawCards app; the balloon id is built from it."
+        "description": "Only for your own build of the ClawCards app: its Apple Team ID. Default: the App Store app's."
       },
       "balloonId": {
         "type": "string",

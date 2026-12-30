@@ -10,6 +10,9 @@ export const APP_NAME = "ClawCards";
 export const MESSAGES_BUNDLE_ID = "com.quietnebula.clawcards.messages";
 export const BALLOON_PREFIX = "com.apple.messages.MSMessageExtensionBalloonPlugin:";
 
+/** The Apple Team ID of ClawCards on the App Store (and TestFlight). */
+export const DEFAULT_TEAM_ID = "57XDD4HMEP";
+
 export type Config = {
   /** Full balloon id: BALLOON_PREFIX + "<TEAMID>:" + MESSAGES_BUNDLE_ID. */
   balloonId: string;
@@ -37,15 +40,15 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
   const problems: string[] = [];
   const str = (key: string) => (typeof c[key] === "string" ? (c[key] as string).trim() : undefined);
 
+  // A value of the wrong type is a problem, not a reason to use the default.
+  if (c.balloonId !== undefined && typeof c.balloonId !== "string") problems.push(`${where}.balloonId must be text`);
   let balloonId = str("balloonId");
-  const teamId = str("teamId");
   if (balloonId) {
     if (!balloonId.startsWith(BALLOON_PREFIX)) problems.push(`${where}.balloonId must start with ${BALLOON_PREFIX}`);
-  } else if (teamId) {
-    if (!/^[A-Z0-9]{10}$/.test(teamId)) problems.push(`${where}.teamId must be the app's 10-character Apple Team ID`);
-    balloonId = `${BALLOON_PREFIX}${teamId}:${MESSAGES_BUNDLE_ID}`;
   } else {
-    problems.push(`set ${where}.teamId to the ClawCards app's Apple Team ID (or ${where}.balloonId)`);
+    const teamId = c.teamId === undefined ? DEFAULT_TEAM_ID : (str("teamId") ?? "");
+    if (!/^[A-Z0-9]{10}$/.test(teamId)) problems.push(`${where}.teamId must be the app's 10-character Apple Team ID; leave it out for the App Store app`);
+    balloonId = `${BALLOON_PREFIX}${teamId}:${MESSAGES_BUNDLE_ID}`;
   }
 
   const recipients = c.recipients ?? [];
@@ -85,7 +88,7 @@ export function parseConfig(raw: Record<string, unknown> | undefined): ParsedCon
   return {
     ok: true,
     config: {
-      balloonId: balloonId!,
+      balloonId,
       imsgPath: expandHome(str("imsgPath") || "imsg"),
       recipients: (recipients as string[]).map((r) => r.trim()),
       sendTimeoutMs: (timeout as number) * 1000,
@@ -105,7 +108,7 @@ export const configSchema = {
     teamId: {
       type: "string",
       pattern: "^[A-Z0-9]{10}$",
-      description: "Apple Team ID of the ClawCards app; the balloon id is built from it.",
+      description: "Only for your own build of the ClawCards app: its Apple Team ID. Default: the App Store app's.",
     },
     balloonId: {
       type: "string",
