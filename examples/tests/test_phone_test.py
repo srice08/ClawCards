@@ -536,11 +536,35 @@ class SetupTests(PhoneTestCase):
                 self.run_it("init")
                 self.assertEqual(made(), pt.TEMPLATE)
 
+    def test_init_sends_to_the_app_the_plugin_sends_to(self):
+        def config(balloon):
+            return {"plugins": {"entries": {"clawcards": {"config": {"teamId": "ZZZZZ99999", "balloonId": balloon}}}}}
+        made = self.openclaw(**config(pt.BALLOON.format(TEAM)))
+        self.assertIn('"teamId"', self.run_it("init"))
+        self.assertEqual(made()["teamId"], TEAM, "balloonId wins, as in the plugin")
+        self.openclaw(**config(pt.BALLOON.format(TEAM).replace("quietnebula", "example")))
+        self.assertIn("another app", self.run_it("init", code=1))
+        self.assertFalse((self.data / "settings.json").exists())
+
+    def test_no_team_id_means_the_app_store_app(self):
+        source = (ROOT / "src" / "config.ts").read_text()
+        self.assertIn(f'DEFAULT_TEAM_ID = "{pt.DEFAULT_TEAM_ID}"', source, "the plugin and the phone test send to the same app")
+        for change in ({"teamId": ""}, {}):
+            with self.subTest(change):
+                self.settings(**change)
+                if not change:
+                    path = self.data / "settings.json"
+                    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "teamId"}))
+                self.assertIn("Ready.", self.run_it("check"))
+                self.assertIn(pt.DEFAULT_TEAM_ID, json.dumps(pt.load_settings(), default=str))
+        self.openclaw(channels={"imessage": {"allowFrom": [SAM]}})
+        self.assertIn("THEN", self.run_it("init", "--phone", "robin"))
+
     def test_wrong_settings_are_named_without_showing_a_number(self):
         for change, says in (({"teamId": "short"}, "10-character"), ({"phones": {}}, "empty"), ({"phones": {"robin": "555 000 0002"}}, "country code"),
                              ({"phones": {"robin": 5}}, "country code"),
                              ({"phones": {"robin": " "}}, '"robin" has no number yet'), ({"phones": {"robin": "15550000002"}}, "start with +"), ({"phones": {OTHER: OTHER}}, "nickname"),
-                             ({"phones": {"a 5550000002": OTHER}}, "nickname"), ({"phones": ["robin"]}, 'needs "teamId" and "phones"')):
+                             ({"phones": {"a 5550000002": OTHER}}, "nickname"), ({"phones": ["robin"]}, 'needs "phones"')):
             with self.subTest(says):
                 self.settings(**change)
                 self.assertIn(says, self.run_it("check", code=1))

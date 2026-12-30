@@ -52,14 +52,18 @@ describe("clawcards doctor", () => {
     assert.match(bad[0]!.fix!, /Full Disk Access/);
   });
 
-  test("with no config it still checks the rest, at the paths that were set", async () => {
+  test("with a wrong config it still checks the rest, at the paths that were set", async () => {
     const seen: string[] = [];
-    const bad = await fixes({ chatDbPath: "~/copy.db", imsgPath: "/opt/imsg" }, good({
+    const bad = await fixes({ teamId: "abc", chatDbPath: "~/copy.db", imsgPath: "/opt/imsg" }, good({
       imsgStatus: async (p) => (seen.push(p), status()), openDb: async (p) => (seen.push(p), { latest: () => 1, close() {} }),
     }));
     assert.match(bad[0]!.fix!, /teamId/);
     assert.deepEqual([bad.length, ...seen], [1, "/opt/imsg", `${homedir()}/copy.db`]);
-    assert.match(report(await doctor(undefined, good({ platform: "linux" }))), /isn't a Mac[\s\S]*2 things to fix/);
+    assert.match(report(await doctor(undefined, good({ platform: "linux" }))), /isn't a Mac[\s\S]*1 thing to fix/);
+  });
+
+  test("no settings are needed", async () => {
+    assert.deepEqual(await fixes(undefined, good()), []);
   });
 
   test("a pinned template that can't be used is named", async () => {
