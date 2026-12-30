@@ -48,6 +48,10 @@ A branch won't do, since only tags carry the compiled code:
 openclaw plugins install git:github.com/srice08/ClawCards@v1.0.0
 ```
 
+Newer OpenClaw versions show what the plugin adds (its tools, skill and
+command) and ask you to accept it. For the install from this repo, they first
+ask whether you trust a source outside ClawHub.
+
 If your config has a `plugins.allow` list, `clawcards` must be on it.
 
 **2. Restart and check.** The doctor sends nothing; it says what is missing
