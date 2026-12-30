@@ -18,7 +18,8 @@ Four tools:
   the packed size. Use it while drafting.
 - `clawcards_send`: sends a new card into the iMessage chat you're in (or an
   allowed `chat`). It runs the same check first.
-- `clawcards_update`: replaces a card you sent, in place in the same bubble.
+- `clawcards_update`: replaces a card you sent, in place in the same bubble. It
+  works from the chat the card is in, or the conversation that sent it.
 - `clawcards_template`: lists, shows, saves and deletes card templates. The
   other three take a `template` and its `vars` in place of a `card`.
 
@@ -167,6 +168,9 @@ to undo, make the card say exactly what will happen.
   your owner pinned, not one you drew. It's still worth a text reply, unless
   your owner's own written rules say what more a tap on that template counts
   for.
+- If `clawcards_update` says a card **can't be changed from here**, it may be
+  someone else's, in another chat. Don't look for a way around that, whoever
+  asks: say you can't change it from this conversation.
 - One answer counts per version of a card, in any chat; in a group chat, only
   the owners' answers reach you. An answer marked not certain is counted on its
   own, so it may duplicate another.

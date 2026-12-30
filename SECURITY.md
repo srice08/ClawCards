@@ -6,7 +6,8 @@ use **Security → Report a vulnerability** on this repository
 
 Especially relevant here: anything that lets a card result be accepted from
 the wrong sender or chat, be replayed, or be attributed to a card the agent
-didn't send; and anything in a card payload that the agent or plugin acts on
+didn't send; anything that lets someone in one conversation change, void or
+learn about a card in another; and anything in a card payload that the agent or plugin acts on
 as an instruction.
 
 Don't include real phone numbers, email handles, chat ids or message text in

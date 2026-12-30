@@ -41,13 +41,15 @@ export type SentCard = {
   origin?: { template: string; pinned?: true };
   /** What its template required the lead text to hold, as filled: an update from a template with that rule must fill the same. */
   leadIncludes?: string;
-  /** Who sent it: answers wake this session, and only this agent may update it. */
+  /** Who sent it: answers wake this session. Who may change it: tools.ts `accessTo`. */
   agentId?: string;
   sessionKey?: string;
   /** For a queued card: the run whose reply it waits for, and its item there. */
   queue?: { runId: string; key: string };
-  /** Where the sending conversation's replies go, when the card went there too. */
+  /** The conversation it's from, whichever chat it went to: an answer's turn replies there. Absent if no one there asked for it (a heartbeat, a job). */
   deliveryContext?: DeliveryContext;
+  /** The answers its turn was being told of (claims, answers.ts): until that turn ends, it may change the card. */
+  sentWhile?: string[];
   /** Oldest first, as many of the newest as keepVersions keeps. */
   versions: CardVersion[];
   nextVersion: number;

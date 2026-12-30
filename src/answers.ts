@@ -206,6 +206,8 @@ export function judge(row: TapRow, record: SentCard | undefined, owners: string[
 export type Delivery = {
   /** The answer's message; absent when this isn't one. */
   tapGuid?: string;
+  /** The card it answers. Its turn acts for whoever answered: tools.ts `accessTo`. */
+  answered?: { cardId: string; chatKey: string };
   /** "accepted": the gateway has it, and its turn hasn't ended. */
   status: "pending" | "accepted" | "delivered" | "failed";
   /** Tries the gateway refused. */

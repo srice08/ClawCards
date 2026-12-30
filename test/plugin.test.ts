@@ -510,7 +510,7 @@ describe("clawcards_send", () => {
     assert.match(String(sent.error), /void this one/);
     assert.match(String((await call(t.clawcards_update, { card: exampleCard() })).error), /didn't confirm.*void this one/);
     const other = tools(inIMessage(undefined, "other"));
-    assert.match(String((await call(other.clawcards_update, { id: "dinner-pick", void: true })).error), /another agent/);
+    assert.match(String((await call(other.clawcards_update, { id: "dinner-pick", void: true })).error), /can be changed from here/);
     assert.equal((await store.lookup("dinner-pick") as SentCard).voided, undefined);
     assert.equal((await call(t.clawcards_update, { id: "dinner-pick", void: true })).voided, true);
     const row = (await store.lookup("dinner-pick")) as SentCard;
@@ -630,12 +630,12 @@ describe("clawcards_update", () => {
   test("refuses an unknown card, or another agent's", async () => {
     const { tools } = load(configured);
     const unknown = await call(tools(inIMessage()).clawcards_update, { card: exampleCard() });
-    assert.match(String(unknown.error), /send it with clawcards_send first/);
+    assert.match(String(unknown.error), /No card with id "dinner-pick" can be changed from here/);
     await call(tools(inIMessage()).clawcards_send, { card: exampleCard() });
     const other = await call(tools(inIMessage(undefined, "family")).clawcards_update, { card: exampleCard() });
-    assert.match(String(other.error), /another agent/);
+    assert.equal(other.error, unknown.error, "the same answer, so it doesn't say the card exists");
     const anonymous = await call(tools({ deliveryContext: { channel: "imessage", to: "+15550000001" } }).clawcards_update, { card: exampleCard() });
-    assert.match(String(anonymous.error), /another agent/, "a missing agent id doesn't bypass the check");
+    assert.equal(anonymous.error, unknown.error, "a missing agent id doesn't bypass the check");
   });
 
   test("notes that Messages keeps the first summary", async () => {

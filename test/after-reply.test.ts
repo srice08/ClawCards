@@ -991,7 +991,7 @@ describe("closing a card with its outcome", () => {
   test("only the agent that sent a card can void it", async () => {
     const w = await open();
     const d = await w.call("X", "clawcards_update", { id, void: true }, { ...woken, agentId: "other" });
-    assert.match(String(d.error), /another agent/);
+    assert.match(String(d.error), /can be changed from here/);
     assert.equal((await w.store.lookup(id))!.voided, undefined);
   });
 
@@ -1051,7 +1051,7 @@ describe("closing a card with its outcome", () => {
     assert.match(await bad({ id, outcome: { label: "x".repeat(25) } }), /label.*24/);
     assert.match(await bad({ id, outcome: { label: "Ok", tone: "purple" } }), /tone/);
     assert.match(await bad({ id, outcome: { label: "Ok" }, card: exampleCard() }), /either/i);
-    assert.match(await bad({ id: "nope", outcome: { label: "Ok" } }), /No sent card/);
+    assert.match(await bad({ id: "nope", outcome: { label: "Ok" } }), /No card with id "nope" can be changed from here/);
     const row = (await w.store.lookup(id))!;
     const { card: _c, ...old } = row as SentCard & { card?: unknown };
     await w.store.register(id, old as SentCard);

@@ -40,7 +40,7 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 | Piece | API | Does |
 |---|---|---|
 | `clawcards_send` | `api.registerTool` | Validate against `schema/card.v2.schema.json`, pack to a `data:` URL (deflate above 3 KiB), refuse over limits, run `imsg send-balloon` via `execFile`, record card id → message guid/session. An optional `text` goes first as a plain message (`imsg send-rich`, same chat), and the card only once it's sent (phase 4c). |
-| `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send. |
+| `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send, or sent in another conversation (`accessTo` in `src/tools.ts`). |
 | `clawcards_validate` | `api.registerTool` | Validation + packed size only; no send. Cheap self-check for the model. |
 | `clawcards_template` | `api.registerTool` | List, show, save and delete card templates; the other tools take `template` + `vars` in place of `card` (phase 4b). |
 | Results watcher | `api.registerService` | Poll `chat.db` read-only for answer rows (the iMessage channel can't carry them; check 2), apply the trust rules, start a turn in the sending session with `enqueueSessionEvent` (check 3). |
@@ -83,7 +83,8 @@ so cards don't quietly go to another app.
 
 **Sending is limited** to the iMessage conversation the agent is in, or a
 chat listed in `recipients`, so a prompt-injected agent can't send cards to
-arbitrary people. Only the agent that sent a card may update it.
+arbitrary people. Only the agent that sent a card may update it, and only from
+the chat the card is in or the conversation that sent it (since 1.0.1; phase 5).
 
 **No runtime dependency on `openclaw`.** The entry is a plain object with
 `register` (accepted by OpenClaw's loader), and `src/host.ts` transcribes
@@ -416,6 +417,46 @@ turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
 - Before publishing: `clawhub package validate <folder>`, then `clawhub package
   publish <folder> --family code-plugin --dry-run`, and test that build on a real
   gateway and iPhone. A published version can't be changed.
+
+**1.0.1** — who may change a card. ClawHub's review of 1.0.0 found that
+`clawcards_update` checked only the agent: with several people talking to one
+agent, someone in one chat could have it change or void a card in another by
+its id.
+- A change needs the same agent, and to come from the card's own chat or from
+  the conversation that sent it. The record keeps that conversation's route
+  (`deliveryContext`), now for a card someone there had sent to another chat
+  too, so its answers' turns also start there. Not for a heartbeat's card: its
+  route is only where someone last wrote, so only the card's own chat can change
+  that one. Both sides come from OpenClaw's tool context, never from a parameter.
+  A group's threads count as one conversation.
+- The session isn't enough: OpenClaw's default (`session.dmScope` `main`) keeps
+  everyone's direct messages in one. It decides only for a run no one's message
+  started that is in no conversation or is a scheduled job's (each run of a job
+  has its own key, compared without the `:run:` part).
+- A turn told of an answer replies in the sending conversation, but holds what
+  the person typed into the card. So until that turn ends (`InFlight` in
+  `src/watcher.ts`), a run in that session that no message started may change
+  only the answered card, others in its chat, and what it sent itself. OpenClaw
+  doesn't tell a plugin which turn an event started, so while answers from
+  several chats are being told in one session, any of those cards can be closed.
+- Gateways before `enqueueSessionEvent` (2026.11.5) don't say when the turn ends:
+  there it's ten minutes. An answer can also be read there in a turn a message
+  started, which has that message's rights. If it was someone else's, the agent
+  can't close the answered card until it's reminded, in a turn of its own.
+- The iMessage channel names a direct chat by `chat_id:N` on some turns and by
+  handle on others, so the two are compared through `chat.db`. If it can't be
+  read, they count as different chats.
+- An update from the sending conversation still needs the card's chat to be in
+  `recipients`. A void sends nothing, so it doesn't.
+- A refusal is the same for an id that was never sent, and `clawcards_send` says
+  only that such an id is taken. No setting lets one chat change another's
+  cards: nothing has needed it.
+- Cards 1.0.0 sent to another chat have no route recorded, so only that chat can
+  change them (and a job, its own).
+- Not changed: in a group, anyone the agent answers can have it change the cards
+  there. `chatDbPath` is one Messages database, so a `chat_id:N` from an iMessage
+  account on another Mac isn't told apart. Saved templates are shared by every
+  agent and conversation on the gateway; a pinned one can't be replaced.
 
 **6. Later** — publish to npm; optional Claude Code plugin from the same repo
 (`.claude-plugin/plugin.json` reusing `skills/clawcards`, per Lobster's
