@@ -407,15 +407,17 @@ turn a message started (4c). Recheck on gateways with `enqueueSessionEvent`.
   an earlier version). A card that something
   else updated meanwhile (live status) counts as handled.
 
-**5. Release v0.1.0**
-- CI: Python tests + `check-guide.py` + `npm test` + `npm pack --dry-run`.
-- Tag; README install section:
-  `openclaw plugins install git:github.com/<owner>/ClawCards@v0.1.0`, add
-  `clawcards` to `plugins.allow`, set `owners`, `openclaw gateway restart`.
-- App onboarding screen shows the same three lines.
+**5. Release 1.0.0** — the first release for everyone, on ClawHub.
+- `package.json` holds the name (its scope must be the ClawHub owner's), the
+  version, and `openclaw.build.openclawVersion`: the newest OpenClaw the release
+  was tested on. A test holds the README's install commands to them.
+- As before, a release is a commit on top of `main` that adds `dist/`, tagged
+  `v<version>` and not merged back. Publish to ClawHub from that tag.
+- Before publishing: `clawhub package validate <folder>`, then `clawhub package
+  publish <folder> --family code-plugin --dry-run`, and test that build on a real
+  gateway and iPhone. A published version can't be changed.
 
-**6. Later** — publish to npm + ClawHub (`clawhub package publish`, with
-`assets/icon.png`); optional Claude Code plugin from the same repo
+**6. Later** — publish to npm; optional Claude Code plugin from the same repo
 (`.claude-plugin/plugin.json` reusing `skills/clawcards`, per Lobster's
 "unified repo, dual entry points"); `checkFit` via the simulator.
 
