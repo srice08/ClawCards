@@ -18,7 +18,7 @@ import { openStore, sessionEvents } from "../src/legacy.ts";
 import { payloadUrl } from "../src/payload.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
 import { createToolFactory } from "../src/tools.ts";
-import { createWatcher, HOLD_MS } from "../src/watcher.ts";
+import { createWatcher, HOLD_MS, type InFlight } from "../src/watcher.ts";
 
 const root = new URL("../", import.meta.url);
 const TEAM = "ABCDE12345";
@@ -102,7 +102,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
   const control = { accept: (_n: number): { ok: true } | { ok: false; error: string } => ({ ok: true }), settled: undefined as Promise<{ status: "cancelled" | "unknown" }> | undefined, settles: true, outcome: "completed" as "completed" | "failed" | "cancelled" | "unknown", hang: false, release: (_r: { ok: true } | { ok: false; error: string }) => {}, now: 0, openError: "" };
   const stores = { cards: memoryStore<SentCard>(), deliveries: memoryStore<Delivery>(), position: memoryStore<{ rowid: number }>(), taps: memoryStore<{ claim: string }>() };
   const log = (m: string) => void logs.push(m);
-  const inFlight = new Map<string, Promise<void>>();
+  const inFlight: InFlight = new Map();
   const make = (shared = false) => createWatcher({
     ...(shared ? { inFlight } : {}), sendingMs: 420_000,
     open: () => (control.openError ? Promise.reject(new Error(control.openError)) : openChatDb(chat.path, BALLOON)),
@@ -129,7 +129,7 @@ function setup(records: SentCard[] = [record()], o: { owners?: string[] } = {}) 
     await watcher.tick();
     await new Promise((r) => setImmediate(r)); // deliveries run on their own
   };
-  return { chat, events, logs, control, stores, tick, watcher: () => watcher, restart: (shared = false) => (watcher = make(shared)) };
+  return { chat, events, logs, control, stores, inFlight, tick, watcher: () => watcher, restart: (shared = false) => (watcher = make(shared)) };
 }
 const factsOf = (e: Event) => JSON.parse(e.text.slice(e.text.indexOf("{"), e.text.lastIndexOf("}") + 1));
 
@@ -1135,8 +1135,11 @@ for (const gateway of ["current", "2026.10.4"] as const) test(`end to end on a $
   assert.equal(events.length, 2, "nothing after stop");
 });
 
-test("a tap on a card sent to another chat starts its turn in the conversation that sent it, which can then close the card", async () => {
+test("a tap on a card sent to another chat starts its turn in the conversation that sent it, which can then close the card, but no other there", async () => {
   const s = setup([]);
+  s.restart(true);
+  let settle = (_: { status: "completed" }) => {};
+  s.control.settled = new Promise((r) => (settle = r as typeof settle)) as never;
   const sent: string[] = [];
   const imsg = { sendBalloon: async (r: { target: { raw: string } }) => (sent.push(r.target.raw), { guid: "CARD-1", session: "S" }) };
   const parsed = parseConfig({ teamId: TEAM, recipients: [OWNER] });
@@ -1147,7 +1150,7 @@ test("a tap on a card sent to another chat starts its turn in the conversation t
     const tools = createToolFactory({
       config: parsed.config, configProblems: [], store: () => s.stores.cards, templates: () => memoryStore(), pinned: () => new Map(), reserved: () => new Set(),
       imsg: () => imsg as never, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} }, answers: () => true,
-      now: () => T0 * 1000,
+      now: () => T0 * 1000, inFlight: s.inFlight,
     })(ctx) as AgentTool[];
     return (await tools.find((t) => t.name === name)!.execute("c", params)).details as { ok: boolean; error?: string };
   };
@@ -1155,17 +1158,23 @@ test("a tap on a card sent to another chat starts its turn in the conversation t
   const { expanded: _, ...plain } = card({ body: [{ type: "header", title: "Dinner" }], actions: card().actions.slice(0, 2) }); // no inputs, so an outcome can close it
   const first = await run("clawcards_send", { card: plain, chat: OWNER }, { ...ctx, requesterSenderId: "42", deliveryContext: from });
   assert.equal(first.ok, true, first.error);
+  const own = { ...ctx, requesterSenderId: OWNER, deliveryContext: { channel: "imessage", to: "+15550000002" } };
+  assert.equal((await run("clawcards_send", { card: { ...plain, id: "own" } }, own)).ok, true);
   await s.tick();
   s.chat.tap({ url: answered(plain, { actionId: "yes" }) });
   await s.tick();
   assert.equal(s.events.length, 1);
   const route = s.events[0]!.options.deliveryContext as ToolContext["deliveryContext"];
   assert.deepEqual(route, from);
-  const closing = { id: "dinner", outcome: { label: "Booked" } };
-  assert.equal((await run("clawcards_update", closing, { ...ctx, deliveryContext: { channel: "telegram", to: "43" } })).ok, false);
-  const closed = await run("clawcards_update", closing, { ...ctx, deliveryContext: route });
+  const elsewhere = { ...ctx, deliveryContext: own.deliveryContext };
+  assert.equal((await run("clawcards_update", { id: "own", void: true }, elsewhere)).ok, false, "not while a turn here may be about the answer");
+  const closed = await run("clawcards_update", { id: "dinner", outcome: { label: "Booked" } }, { ...ctx, deliveryContext: route });
   assert.equal(closed.ok, true, closed.error);
-  assert.deepEqual(sent, [OWNER, OWNER]);
+  assert.deepEqual(sent, [OWNER, "+15550000002", OWNER]);
+  settle({ status: "completed" });
+  await s.tick();
+  assert.equal(s.inFlight.size, 0);
+  assert.equal((await run("clawcards_update", { id: "own", void: true }, elsewhere)).ok, true);
 });
 
 describe("end to end: a queued card imsg can't send starts a turn that says so", () => {

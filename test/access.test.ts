@@ -9,9 +9,10 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { chatGuidFor } from "../src/chatdb.ts";
 import { parseConfig, type Config } from "../src/config.ts";
-import type { AgentTool, ToolContext } from "../src/host.ts";
+import type { AgentTool, DeliveryContext, ToolContext } from "../src/host.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
 import { createToolFactory } from "../src/tools.ts";
+import type { InFlight } from "../src/watcher.ts";
 import { approval } from "./template-fixture.ts";
 
 const ID = "dinner-pick";
@@ -28,11 +29,12 @@ const changed = { ...card(), footer: "Changed" };
 const SHARED = "agent:main:main";
 const dm = (to: string, over: Partial<ToolContext> = {}): ToolContext =>
   ({ agentId: "main", sessionKey: SHARED, requesterSenderId: to, deliveryContext: { channel: "imessage", to, accountId: "default" }, ...over });
-/** A turn an answer started: no sender, and replies go where the card's turn said. */
+/** A turn no one's message started, such as a heartbeat: it replies where someone last wrote. */
 const woken = (to: string) => dm(to, { requesterSenderId: undefined });
 
 function world(over: { recipients?: string[]; chatGuid?: (rowid: number) => Promise<string | null> } = {}) {
   const store = memoryStore<SentCard>();
+  const inFlight: InFlight = new Map();
   const sent: { chat: string; replace: boolean }[] = [];
   const logs: string[] = [];
   const log = (m: string) => void logs.push(m);
@@ -49,7 +51,7 @@ function world(over: { recipients?: string[]; chatGuid?: (rowid: number) => Prom
     (createToolFactory({
       config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map([["approval", approval()]]),
       reserved: () => new Set(["approval"]), imsg: () => imsg as never, chatGuid: over.chatGuid ?? (async () => null),
-      logger: { info: log, warn: log, error: log }, answers: () => true,
+      logger: { info: log, warn: log, error: log }, answers: () => true, inFlight,
     })(ctx) as AgentTool[]).find((t) => t.name === name)!;
   const run = async (ctx: ToolContext, name: string, params: unknown) => {
     const r = await tool(ctx, name).execute("c", params);
@@ -82,7 +84,12 @@ function world(over: { recipients?: string[]; chatGuid?: (rowid: number) => Prom
       await store.register(ID, structuredClone(row));
     }
   };
-  return { store, sent, logs, run, send, update, refuses, allows, setRecipients: (r: string[]) => void (config = configFor(r)) };
+  /** Someone in a chat answered a card, and until this is called a turn in the card's session is told of it. */
+  const answer = (cardId: string, chat: string, sessionKey: string, deliveryContext?: DeliveryContext) => {
+    inFlight.set(cardId, { done: Promise.resolve(), delivery: { tapGuid: "T", answered: { cardId, chatKey: `dm:${chat}` }, status: "accepted", attempts: 0, turns: 1, text: "", agentId: "main", sessionKey, deliveryContext } });
+    return () => void inFlight.delete(cardId);
+  };
+  return { store, sent, logs, run, send, update, refuses, allows, answer, setRecipients: (r: string[]) => void (config = configFor(r)) };
 }
 
 const WAYS = {
@@ -96,11 +103,11 @@ describe("who may change a card", () => {
     const w = world();
     await w.send(dm(ANN));
     await w.refuses(dm(BOB));
-    await w.refuses(woken(BOB), "in a turn an answer started");
+    await w.refuses(woken(BOB), "in a turn no message started");
     await w.refuses(dm("chat_guid:iMessage;+;chat123"), "from a group");
     await w.refuses(dm("123", { deliveryContext: { channel: "telegram", to: "123" } }), "from another channel");
     await w.allows(dm(ANN));
-    await w.allows(woken(ANN), "in a turn an answer started");
+    await w.allows(woken(ANN), "in a turn no message started");
     await w.allows(dm("iMessage;-;+1 (555) 000-0001"), "by another name for the chat");
   });
 
@@ -163,6 +170,21 @@ describe("who may change a card", () => {
     assert.equal((await w.update(dm(ANN), WAYS["a void"])).voided, true);
   });
 
+  test("a heartbeat's card isn't from whoever wrote last, but one from the gateway's web chat is from there", async () => {
+    const w = world({ recipients: [ANN] });
+    await w.send(woken(BOB), { chat: ANN });
+    assert.equal((await w.store.lookup(ID))!.deliveryContext, undefined);
+    await w.refuses(dm(BOB));
+    await w.refuses(woken(BOB));
+    await w.allows(dm(ANN));
+
+    const v = world({ recipients: [ANN] });
+    const web = woken(SHARED);
+    web.deliveryContext = { channel: "webchat", to: SHARED };
+    await v.send(web, { chat: ANN });
+    await v.allows(web);
+  });
+
   test("a card recorded without where it came from: only its own chat", async () => {
     const w = world({ recipients: [BOB] });
     await w.send(dm(ANN), { chat: BOB });
@@ -170,6 +192,55 @@ describe("who may change a card", () => {
     await w.store.register(ID, old);
     await w.refuses(dm(ANN));
     await w.allows(dm(BOB));
+  });
+});
+
+describe("a turn told of an answer: it holds what they typed, so it acts for their chat", () => {
+  /** Ann had the agent send Bob a card, and has one of her own. */
+  async function both() {
+    const w = world({ recipients: [BOB] });
+    await w.send(dm(ANN), { card: card("for-bob"), chat: BOB });
+    await w.send(dm(ANN));
+    return w;
+  }
+  const close = (id: string) => ({ id, outcome: { label: "Booked" } });
+
+  test("not for the conversation it replies in", async () => {
+    const w = await both();
+    const done = w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext);
+    await w.refuses(woken(ANN));
+    assert.equal((await w.update(woken(ANN), close("for-bob"))).ok, true);
+    await w.allows(dm(ANN), "a message from there still can");
+    done();
+    await w.allows(woken(ANN), "nor is a later turn");
+  });
+
+  test("the answered card can be closed though its chat isn't a recipient any more", async () => {
+    const w = await both();
+    w.setRecipients([]);
+    w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext);
+    assert.equal((await w.update(woken(ANN), close("for-bob"))).ok, true);
+  });
+
+  test("with answers from several chats at once, it may change only the cards they answered", async () => {
+    const w = await both();
+    await w.send(dm(ANN), { card: card("bobs-other"), chat: BOB });
+    await w.send(dm(ANN), { card: card("anns-other") });
+    w.answer("for-bob", BOB, SHARED, dm(ANN).deliveryContext);
+    assert.equal((await w.update(woken(ANN), close("bobs-other"))).ok, true, "one chat");
+    w.answer(ID, ANN, SHARED, dm(ANN).deliveryContext);
+    for (const [id, ok] of [["for-bob", true], [ID, true], ["bobs-other", false], ["anns-other", false]] as const) {
+      assert.equal((await w.update(woken(ANN), close(id))).ok, ok, id);
+    }
+  });
+
+  test("a card it sends is from the conversation that sent the first, if one did", async () => {
+    for (const [route, from] of [[dm(ANN).deliveryContext, dm(ANN).deliveryContext], [undefined, undefined]] as const) {
+      const w = await both();
+      w.answer("for-bob", BOB, SHARED, route);
+      await w.send(woken(ANN), { card: card("next"), chat: BOB });
+      assert.deepEqual((await w.store.lookup("next"))!.deliveryContext, from);
+    }
   });
 });
 
@@ -187,6 +258,27 @@ describe("a run in no conversation, such as a scheduled job", () => {
     await w.refuses(job("1", { sessionKey: undefined }), "no session");
     await w.refuses(dm(BOB), "someone in another chat");
     await w.refuses(dm(BOB, { sessionKey: job("1").sessionKey }), "someone in another chat, even in that session");
+  });
+
+  test("a job may wherever its own replies go, but who reads them there may not", async () => {
+    const w = world({ recipients: [ANN] });
+    const to = (chat: string) => ({ deliveryContext: { channel: "telegram", to: chat } });
+    await w.send(job("1", to("42")), { chat: ANN });
+    await w.allows(job("2", to("42")));
+    await w.allows(job("2", to("43")), "after its replies were moved");
+    await w.refuses(dm("42", to("42")));
+    await w.refuses(job("1", { ...to("42"), sessionKey: "agent:main:cron:other:run:1" }), "another job that replies there");
+  });
+
+  test("an answer to one of a job's cards doesn't give its other cards away", async () => {
+    const w = world({ recipients: [ANN, BOB] });
+    await w.send(job("1"), { chat: ANN });
+    await w.send(job("1"), { card: card("for-bob"), chat: BOB });
+    const done = w.answer("for-bob", BOB, job("1").sessionKey!);
+    await w.refuses(job("1"));
+    assert.equal((await w.update(job("1"), { id: "for-bob", void: true })).ok, true);
+    done();
+    await w.allows(job("2"));
   });
 
   test("may not if someone's message started it: the session doesn't say whose", async () => {

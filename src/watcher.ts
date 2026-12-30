@@ -45,13 +45,16 @@ export type WatcherDeps = {
   /** How long a card's record may say "sending". */
   sendingMs: number;
   /**
-   * Deliveries under way, by claim. Shared between watchers in one process,
-   * so restarting the service doesn't deliver one twice.
+   * Shared between watchers in one process, so restarting the service
+   * doesn't deliver one twice, and with the tools (tools.ts `accessTo`).
    */
-  inFlight?: Map<string, Promise<void>>;
+  inFlight?: InFlight;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 };
+
+/** What the agent is being told, by claim: from before the gateway gets it until its turn has ended. */
+export type InFlight = Map<string, { done: Promise<void>; delivery: Delivery }>;
 
 type Pending = { claim: string; delivery: Delivery; /** The agent may have seen it already. */ repeat: boolean; dueAt: number; busy: boolean };
 
@@ -79,7 +82,7 @@ export function createWatcher(deps: WatcherDeps) {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms).unref()));
   const { logger } = deps;
-  const inFlight = deps.inFlight ?? new Map<string, Promise<void>>();
+  const inFlight: InFlight = deps.inFlight ?? new Map();
   let source: AnswerSource | undefined;
   let rowid: number | undefined;
   /** The newest message when last noted: the position follows it later. */
@@ -125,7 +128,7 @@ export function createWatcher(deps: WatcherDeps) {
       if (!elsewhere.some(([claim]) => claim === key)) await reopen(key, value);
     }
     for (const [claim, other] of elsewhere) {
-      void other
+      void other.done
         .then(async () => reopen(claim, await deps.deliveries.lookup(claim)))
         .catch((e) => logger.error(`clawcards: couldn't check on a delivery: ${message(e)}`));
     }
@@ -195,7 +198,7 @@ export function createWatcher(deps: WatcherDeps) {
       return true;
     }
     const delivery: Delivery = {
-      tapGuid: row.guid, status: "pending", attempts: 0, turns: 0,
+      tapGuid: row.guid, answered: { cardId: record!.cardId, chatKey: record!.chatKey }, status: "pending", attempts: 0, turns: 0,
       text, agentId, sessionKey,
       ...(record!.deliveryContext ? { deliveryContext: record!.deliveryContext } : {}),
       // Told to check with them first, the agent may rightly leave the card as it is.
@@ -390,8 +393,8 @@ export function createWatcher(deps: WatcherDeps) {
     for (const p of pending.values()) {
       if (stopped) return; // what's left is stored for the next start
       if (p.busy || p.dueAt > now()) continue;
-      const delivery = deliver(p).finally(() => inFlight.delete(p.claim));
-      inFlight.set(p.claim, delivery);
+      const done = deliver(p).finally(() => inFlight.delete(p.claim));
+      inFlight.set(p.claim, { done, delivery: p.delivery });
     }
   }
 

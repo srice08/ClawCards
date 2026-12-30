@@ -4,7 +4,7 @@
 // come back as { ok: false } with a message saying what to fix, so the model
 // can correct itself; only bugs throw.
 
-import { cardVersion, fingerprint } from "./answers.ts";
+import { cardVersion, fingerprint, type Delivery } from "./answers.ts";
 import { CardError, cardErrors, cardUrl, closedCard, DEFLATE, MAX_URL, type Card } from "./card.ts";
 import type { Config } from "./config.ts";
 import type { AgentTool, DeliveryContext, KeyedStore, PluginLogger, ToolContext, ToolFactory, ToolResult } from "./host.ts";
@@ -15,6 +15,7 @@ import { macLine } from "./mac-line.ts";
 import { hasHidden } from "./hidden.ts";
 import { current, isStoreKey, keepVersions, storable, usedUp, type CardVersion, type SentCard } from "./store.ts";
 import { chatKey, parseChatTarget, type ChatTarget } from "./targets.ts";
+import type { InFlight } from "./watcher.ts";
 import { fillErrors, fillTemplate, findTemplate, MAX_TEMPLATE_BYTES, templateErrors, type FilledTextRule, type Template } from "./templates.ts";
 
 export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_update", "clawcards_template"] as const;
@@ -39,6 +40,8 @@ export type ToolDeps = {
   logger: PluginLogger;
   /** Whether answers to cards can reach an agent here (asked when needed: the runtime isn't read at register). */
   answers: () => boolean;
+  /** The answers the agent is being told of now (watcher.ts). */
+  inFlight?: InFlight;
   /** Cards for the conversation being answered wait here for the reply (after-reply.ts). */
   outbox?: Outbox;
   now?: () => number;
@@ -194,6 +197,8 @@ function conversation(route: DeliveryContext | undefined): string | undefined {
 /** Every run of a scheduled job is one session here: each run's key ends in its own ":run:<id>". */
 const jobSession = (key: string | undefined) => key?.replace(/:run:[^:]+$/, "");
 
+const isJob = (key: string) => /^agent:[^:]+:cron:/.test(key);
+
 /** Whom to tell if what this turn queues doesn't go. */
 const whom = (ctx: ToolContext) => ({ ...(ctx.agentId !== undefined ? { agentId: ctx.agentId } : {}), deliveryContext: replyRoute(ctx) });
 
@@ -239,19 +244,49 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
    * enough: nobody may get it to change or void a card in someone else's chat.
    * Nor is being in the session that sent it, since a gateway may keep several
    * people's direct messages in one (OpenClaw's default, `session.dmScope`
-   * "main"). The session decides only for a run in no conversation that no one's
-   * message started. All of it is the gateway's word, never the model's.
+   * "main"). The session decides only for a run no one's message started, if it's
+   * in no conversation or is a scheduled job's. All of it is the gateway's word,
+   * never the model's.
+   *
+   * A turn told of an answer replies where the card was sent from, but holds what
+   * the person who answered typed, and that's worth a text from them in their own
+   * chat. So it may change the card they answered, and others in that chat.
    */
   async function accessTo(card: SentCard, ctx: ToolContext): Promise<"chat" | "sender" | null> {
     // Fail closed: a missing agent id on either side matches only another missing one.
     if ((card.agentId ?? null) !== (ctx.agentId ?? null)) return null;
-    const here = conversation(ctx.deliveryContext);
-    if (here === undefined) {
-      return !ctx.requesterSenderId && card.sessionKey && jobSession(card.sessionKey) === jobSession(ctx.sessionKey) ? "sender" : null;
+    const told = toldOf(ctx);
+    if (told.length) {
+      if (told.some((d) => d.answered!.cardId === card.cardId)) return "chat";
+      // Several at once, from different chats: which of them this turn is about can't be told.
+      for (const d of told) if (!(await sameChat(d.answered!.chatKey, card.chatKey))) return null;
+      return "chat";
     }
-    if (await sameChat(here, card.chatKey)) return "chat";
+    const here = conversation(ctx.deliveryContext);
+    if (here !== undefined && (await sameChat(here, card.chatKey))) return "chat";
+    if (!ctx.requesterSenderId && card.sessionKey && jobSession(card.sessionKey) === jobSession(ctx.sessionKey) && (here === undefined || isJob(card.sessionKey))) {
+      return "sender";
+    }
     const from = conversation(card.deliveryContext);
-    return from !== undefined && (await sameChat(here, from)) ? "sender" : null;
+    return here !== undefined && from !== undefined && (await sameChat(here, from)) ? "sender" : null;
+  }
+
+  /** The answers this turn may have been started to tell of; none for one a message started. */
+  function toldOf(ctx: ToolContext): Delivery[] {
+    if (ctx.requesterSenderId || !deps.inFlight) return [];
+    return [...deps.inFlight.values()].map((x) => x.delivery).filter((d) => d.answered && jobSession(d.sessionKey) === jobSession(ctx.sessionKey));
+  }
+
+  /**
+   * Whether the conversation this run replies to is who asked for what it sends:
+   * someone there wrote, or it's the gateway's own web chat, which names no
+   * sender, or it's told of an answer to a card they asked for. A heartbeat only
+   * replies where someone last wrote.
+   */
+  function askedHere(ctx: ToolContext): boolean {
+    if (!conversation(ctx.deliveryContext)) return false;
+    const told = toldOf(ctx);
+    return !!ctx.requesterSenderId || (told.length ? told.every((d) => d.deliveryContext) : ctx.deliveryContext?.channel === "webchat");
   }
 
   /** The card these params give, filled from a template if they name one, where it came from, and its text rule. */
@@ -474,7 +509,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             summary: card.summary, agentId: ctx.agentId, sessionKey: ctx.sessionKey,
             ...(given.made.template ? { origin: given.made as { template: string; pinned?: true } } : {}),
             ...(given.text?.includes !== undefined ? { leadIncludes: given.text.includes } : {}),
-            ...(conversation(ctx.deliveryContext) ? { deliveryContext: replyRoute(ctx) } : {}),
+            ...(target.key === here?.key || askedHere(ctx) ? { deliveryContext: replyRoute(ctx) } : {}),
             versions: [first], nextVersion: 1, sentAt: t, updatedAt: t, updates: 0, card,
           });
           // If the gateway stops mid-send, this counts as "unknown" once a send

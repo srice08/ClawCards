@@ -424,13 +424,22 @@ agent, someone in one chat could have it change or void a card in another by
 its id.
 - A change needs the same agent, and to come from the card's own chat or from
   the conversation that sent it. The record keeps that conversation's route
-  (`deliveryContext`), now for a card sent to another chat too, so its answers'
-  turns also start there. Both sides come from OpenClaw's tool context, never
-  from a parameter.
+  (`deliveryContext`), now for a card someone there had sent to another chat
+  too, so its answers' turns also start there. Not for a heartbeat's card: its
+  route is only where someone last wrote. Both sides come from OpenClaw's tool
+  context, never from a parameter.
 - The session isn't enough: OpenClaw's default (`session.dmScope` `main`) keeps
-  everyone's direct messages in one. It decides only for a run in no
-  conversation that no one's message started, such as a scheduled job (each run
-  of a job has its own key, compared without the `:run:` part).
+  everyone's direct messages in one. It decides only for a run no one's message
+  started that is in no conversation or is a scheduled job's (each run of a job
+  has its own key, compared without the `:run:` part).
+- A turn told of an answer replies in the sending conversation, but holds what
+  the person typed into the card. So until that turn ends (`InFlight` in
+  `src/watcher.ts`), a run in that session that no message started may change
+  only the answered card and others in its chat. Gateways before
+  `enqueueSessionEvent` don't say when the turn ends: there it's ten minutes.
+- On those gateways an answer can also be read in a turn someone else's message
+  started, if several people share the session. The agent is refused there, and
+  can close the card when it's reminded, in a turn of its own.
 - The iMessage channel names a direct chat by `chat_id:N` on some turns and by
   handle on others, so the two are compared through `chat.db`. If it can't be
   read, they count as different chats.

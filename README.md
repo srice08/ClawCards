@@ -104,10 +104,15 @@ sent, only before the card expires, and only once for each version of it.
 
 Changing a card is limited too, since one agent may talk to several people. A
 card can be updated, closed or voided only by the agent that sent it, and only
-from the chat it's in or the conversation that sent it. (A scheduled job, which
-runs in no conversation, can change the cards that job sent.) OpenClaw says
-where each request comes from, not the message or the agent. From anywhere else
-the agent is told only that it can't change that card.
+from the chat it's in or the conversation that sent it. A scheduled job can
+change the cards that job sent. An answer to a card counts as coming from the
+chat it was given in, so what someone types into a card can't change one in
+another chat. OpenClaw says where each request comes from, not the message or
+the agent. From anywhere else the agent is told only that it can't change that
+card.
+
+In a group chat, anyone the agent answers can ask it to change the cards there:
+`owners` limits only whose answers count.
 
 If more than one person can message your agent:
 

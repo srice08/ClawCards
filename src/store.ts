@@ -46,7 +46,7 @@ export type SentCard = {
   sessionKey?: string;
   /** For a queued card: the run whose reply it waits for, and its item there. */
   queue?: { runId: string; key: string };
-  /** The conversation it was sent from, if any, whichever chat it went to: a turn an answer starts replies there. */
+  /** The conversation it's from, whichever chat it went to: an answer's turn replies there. Absent if no one there asked for it (a heartbeat, a job). */
   deliveryContext?: DeliveryContext;
   /** Oldest first, as many of the newest as keepVersions keeps. */
   versions: CardVersion[];

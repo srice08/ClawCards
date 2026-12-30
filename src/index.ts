@@ -11,14 +11,14 @@ import { createImsg, type Imsg } from "./imsg.ts";
 import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
 import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
-import { createWatcher, storeNotice, type Notice } from "./watcher.ts";
+import { createWatcher, storeNotice, type InFlight, type Notice } from "./watcher.ts";
 import { CLAIMS, createOutbox } from "./after-reply.ts";
 import { doctor, report } from "./doctor.ts";
 
 export const PLUGIN_ID = "clawcards";
 
 /** Outlives one registration: a config change registers the plugin again. */
-const inFlight = new Map<string, Promise<void>>();
+const inFlight: InFlight = new Map();
 /**
  * The watcher running now, whichever registration started it: a card queued
  * under one registration can fail after the next has taken over.
@@ -85,6 +85,7 @@ const plugin = {
         },
         logger: api.logger,
         answers,
+        inFlight,
         ...(outbox ? { outbox } : {}),
       }),
       { names: [...TOOL_NAMES] },
