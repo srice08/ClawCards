@@ -44,6 +44,13 @@ only tags carry the compiled code.
 openclaw plugins install git:github.com/srice08/ClawCards@<tag>
 ```
 
+Up to 0.1.0-beta.15, the plugin also needs the app's Team ID. Later releases
+have it built in:
+
+```bash
+openclaw config set plugins.entries.clawcards.config.teamId "57XDD4HMEP"
+```
+
 If your config has a `plugins.allow` list, `clawcards` must be on it.
 
 **2. Restart and check.** The doctor sends nothing; it says what is missing
