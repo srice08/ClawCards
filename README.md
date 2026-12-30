@@ -102,6 +102,9 @@ anything inside the card's payload. The plugin enforces this: a result
 counts only from the chat the card was sent to, only for a card this agent
 sent, only before the card expires, and only once for each version of it.
 
+The plugin remembers a card for 30 days after it was last sent or updated. A tap
+after that is ignored, and the agent isn't told.
+
 ## Testing on a real iPhone
 
 [`phone-test/`](phone-test/README.md) runs a test with a person holding the
