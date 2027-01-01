@@ -101,6 +101,8 @@ const DAYS_30 = 30 * 24 * 3600 * 1000;
 export const DELIVERIES = { namespace: "answers", maxEntries: 2000, defaultTtlMs: DAYS_30 };
 /** Every tap counted, by its message guid, and the claim it counted for. */
 export const TAPS = { namespace: "taps", maxEntries: 5000, defaultTtlMs: DAYS_30 };
+/** Answers clawcards_answer has said approve something, by claim: each says so once. */
+export const APPROVALS = { namespace: "answer-approvals", maxEntries: 5000, defaultTtlMs: DAYS_30 };
 /** How far chat.db has been read. */
 export const POSITION = { namespace: "read-position", maxEntries: 4 };
 export const STORE = { namespace: "sent-cards", maxEntries: 2000, defaultTtlMs: DAYS_30 };

@@ -13,7 +13,8 @@
       "clawcards_validate",
       "clawcards_send",
       "clawcards_update",
-      "clawcards_template"
+      "clawcards_template",
+      "clawcards_answer"
     ]
   },
   "cliCommands": [

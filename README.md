@@ -102,6 +102,14 @@ anything inside the card's payload. The plugin enforces this: a result
 counts only from the chat the card was sent to, only for a card this agent
 sent, only before the card expires, and only once for each version of it.
 
+The message that tells the agent of a tap is ordinary text to it, and someone
+could type or paste the same words. So the agent checks each one with
+`clawcards_answer`, which reads the plugin's own record and confirms a tap only
+in the turn the gateway started to tell of it. Nothing forces an agent to ask: if
+a tap can approve something that matters, say in the agent's own rules that only
+that tool's `approves` counts. It needs OpenClaw 2026.11.5 or later; before that it
+never says a tap approves anything.
+
 Changing a card is limited too, since one agent may talk to several people. A
 card can be updated, closed or voided only by the agent that sent it, and only
 from the chat it's in or the conversation that sent it. A scheduled job can

@@ -8,7 +8,7 @@ import { openStore, sessionEvents } from "./legacy.ts";
 import type { Delivery } from "./answers.ts";
 import { chatGuidFor, openChatDb } from "./chatdb.ts";
 import { createImsg, type Imsg } from "./imsg.ts";
-import { DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
+import { APPROVALS, DELIVERIES, POSITION, STORE, TAPS, type SentCard } from "./store.ts";
 import { createToolFactory, sendingMs, TOOL_NAMES } from "./tools.ts";
 import { loadPinned, pinnedNames, TEMPLATES, type Template } from "./templates.ts";
 import { createWatcher, storeNotice, type InFlight, type Notice } from "./watcher.ts";
@@ -45,6 +45,7 @@ const plugin = {
     const cards = () => (store ??= openStore<SentCard>(api.runtime.state, STORE));
     let saved: KeyedStore<Template> | undefined;
     let claims: KeyedStore<{ outcome: "sent" | "expired" }> | undefined;
+    let approvals: KeyedStore<{ at: number }> | undefined;
     const warned = new Set<string>();
     const warnOnce = (msg: string) => {
       if (warned.has(msg)) return;
@@ -86,6 +87,7 @@ const plugin = {
         logger: api.logger,
         answers,
         inFlight,
+        approvals: () => (approvals ??= openStore(api.runtime.state, APPROVALS)),
         ...(outbox ? { outbox } : {}),
       }),
       { names: [...TOOL_NAMES] },
