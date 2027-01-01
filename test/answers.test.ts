@@ -1148,6 +1148,7 @@ test("a tap on a card sent to another chat starts its turn in the conversation t
   // The woken turn: no one's message started it, and it has the route its event gave.
   const run = async (name: string, params: object, ctx: ToolContext) => {
     const tools = createToolFactory({
+      sleep: async () => {},
       config: parsed.config, configProblems: [], store: () => s.stores.cards, templates: () => memoryStore(), pinned: () => new Map(), reserved: () => new Set(),
       imsg: () => imsg as never, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} }, answers: () => true,
       now: () => T0 * 1000, inFlight: s.inFlight,

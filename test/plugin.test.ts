@@ -1055,6 +1055,7 @@ describe("lead text", () => {
     };
     const config = parseConfig({ teamId: TEAM }) as { ok: true; config: Config };
     const factory = createToolFactory({
+      sleep: async () => {},
       config: config.config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map(),
       reserved: () => new Set(), imsg: () => imsg, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} },
       answers: () => true, now: () => clock,
@@ -1075,6 +1076,7 @@ describe("lead text", () => {
     };
     const config = parseConfig({ teamId: TEAM }) as { ok: true; config: Config };
     const factory = createToolFactory({
+      sleep: async () => {},
       config: config.config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map(),
       reserved: () => new Set(), imsg: () => imsg, chatGuid: async () => null, logger: { info() {}, warn() {}, error() {} }, answers: () => true,
     });

@@ -448,6 +448,17 @@ its id.
   read, they count as different chats.
 - An update from the sending conversation still needs the card's chat to be in
   `recipients`. A void sends nothing, so it doesn't.
+
+**After 1.0.1 (unreleased)** — messages in order. On a real gateway, closing a
+card went about 3 s before the reply it should follow.
+- The card had been sent on a turn that named the chat by handle, and was closed
+  on one that named it by `chat_id:N`. 1.0.1 compared the two through `chat.db`
+  only to decide who may change a card. Now whether a card or update waits for
+  the reply, whether `chat` is the current conversation, and which open cards a
+  new one is told of are decided the same way.
+- A card sent with a `text` waits a second after it (`TEXT_GAP_MS`). Sent back to
+  back, some cards were dated a few milliseconds before their text. That the gap
+  cures it is a guess until it's seen on a phone.
 - A refusal is the same for an id that was never sent, and `clawcards_send` says
   only that such an id is taken. No setting lets one chat change another's
   cards: nothing has needed it.
