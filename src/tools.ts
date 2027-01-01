@@ -23,6 +23,12 @@ export const TOOL_NAMES = ["clawcards_validate", "clawcards_send", "clawcards_up
 /** How long a send can take, with a margin. */
 export const sendingMs = (config: Config) => config.sendTimeoutMs + 120_000;
 
+/**
+ * Between a card's text and the card. Sent back to back, Messages can date the
+ * card a few milliseconds before its text, and show it above it.
+ */
+export const TEXT_GAP_MS = 1000;
+
 export type ToolDeps = {
   /** null when the config is incomplete: validate still works, sending explains what to set. */
   config: Config | null;
@@ -45,6 +51,8 @@ export type ToolDeps = {
   /** Cards for the conversation being answered wait here for the reply (after-reply.ts). */
   outbox?: Outbox;
   now?: () => number;
+  /** For tests: waits between a card's text and the card. */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 type Details = { ok: boolean; [key: string]: unknown };
@@ -220,6 +228,7 @@ function deadButtons(card: { chatKey: string; sessionKey?: string }, version: Ca
 
 export function createToolFactory(deps: ToolDeps): ToolFactory {
   const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms)));
   // Per card id, shared with cards going after a reply, so their writes can't interleave.
   const lock = withCardLock;
   const asOfNow = (card: SentCard | undefined, config: Config) => card && current(card, now(), sendingMs(config));
@@ -343,12 +352,12 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     const t = now() / 1000;
     const waiting = (await deps.store().entries()).map((e) => asOfNow(e.value, config)!).filter((c) => {
       const last = c.versions?.at(-1);
-      return c.cardId !== id && (c.status === "sent" || c.status === "unknown") && !c.voided && c.chatKey === chatKey && c.origin?.pinned
+      return c.cardId !== id && (c.status === "sent" || c.status === "unknown") && !c.voided && c.origin?.pinned
         && !!last?.offers.length && c.answered?.n !== last.n && (last.exp === undefined || last.exp > t);
     });
     // Only what this call could void: in another chat, others may have sent cards too.
     const open: SentCard[] = [];
-    for (const c of waiting) if (await accessTo(c, ctx)) open.push(c);
+    for (const c of waiting) if ((await sameChat(c.chatKey, chatKey)) && (await accessTo(c, ctx))) open.push(c);
     if (!open.length) return "";
     const ids = open.slice(-5).map((c) => c.cardId).join(", ");
     return ` Still open here: ${ids}. If this replaces ${open.length === 1 ? "it, void it" : "any, void those"} with clawcards_update (\`id\` and \`void\`: true).`;
@@ -430,6 +439,8 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (typeof p.chat === "string") {
           target = parseChatTarget(p.chat);
           if (!target) return fail(`"${p.chat}" isn't a chat target: use a handle, chat_guid:…, chat_identifier:… or chat_id:….`);
+          // The chat they're in by its other name is still the one they're in.
+          if (here && target.key !== here.key && (await sameChat(target.key, here.key))) target = here;
           if (target.key !== here?.key && !isRecipient(target.key, config)) {
             return fail(`Cards can go to the current iMessage conversation or to the plugin's recipients; ${target.raw} is neither. The owner can add it to plugins.entries.clawcards.config.recipients.`);
           }
@@ -555,6 +566,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
               await store.delete(card.id).catch(() => {});
               return fail(`${why}, so the card wasn't sent.${textNote}`, { textSent: true });
             };
+            await sleep(TEXT_GAP_MS);
             if (signal?.aborted) return stop("The turn was cancelled after the text was sent");
             // The card's send gets its own full window from here.
             t = now();
@@ -675,7 +687,7 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
             );
           }
           const here = currentChat(ctx);
-          const runId = here?.key === prior.chatKey ? repliedRun(callId) : null;
+          const runId = here && (await sameChat(here.key, prior.chatKey)) ? repliedRun(callId) : null;
           let base: Record<string, unknown> | undefined; // what an outcome closes
           if (closing && !closing.void && prior.status === "sent") {
             if (!prior.card) {

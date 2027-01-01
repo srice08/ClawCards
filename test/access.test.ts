@@ -49,6 +49,7 @@ function world(over: { recipients?: string[]; chatGuid?: (rowid: number) => Prom
   };
   const tool = (ctx: ToolContext, name: string) =>
     (createToolFactory({
+      sleep: async () => {},
       config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map([["approval", approval()]]),
       reserved: () => new Set(["approval"]), imsg: () => imsg as never, chatGuid: over.chatGuid ?? (async () => null),
       logger: { info: log, warn: log, error: log }, answers: () => true, inFlight,

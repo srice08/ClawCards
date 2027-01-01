@@ -13,7 +13,7 @@ import { answerText, fingerprint, judge, untouched } from "../src/answers.ts";
 import { decodeCardUrl } from "../src/card.ts";
 import { ImsgError } from "../src/imsg.ts";
 import { memoryStore, type SentCard } from "../src/store.ts";
-import { createToolFactory } from "../src/tools.ts";
+import { createToolFactory, TEXT_GAP_MS } from "../src/tools.ts";
 import { approval } from "./template-fixture.ts";
 
 const root = new URL("../", import.meta.url);
@@ -23,7 +23,7 @@ const here: ToolContext = { agentId: "main", sessionKey: SESSION, requesterSende
 const withRule = () => ({ ...approval(), text: { required: true, includes: "[{{code}}]" } });
 const vars = { code: "K7QM", summary: "Synthetic Air: 1 change", changes: [{ what: "SY 101", change: "9:40 → 10:15" }] };
 
-function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = {}) {
+function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false; chatGuid?: (rowid: number) => Promise<string | null> } = {}) {
   let clock = 1_000_000;
   const pending: { at: number; fn: () => void; live: boolean }[] = [];
   const timers: Timers = {
@@ -50,6 +50,8 @@ function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = 
   const store = memoryStore<SentCard>();
   const claims = memoryStore<{ outcome: "sent" | "expired" }>();
   const sent: { kind: "card" | "update"; summary: string }[] = [];
+  /** Waits between a text and its card. */
+  const slept: number[] = [];
   const details: string[] = [];
   const cards: Record<string, any>[] = [];
   let n = 0;
@@ -74,8 +76,8 @@ function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = 
   });
   const factory = createToolFactory({
     config, configProblems: [], store: () => store, templates: () => memoryStore(), pinned: () => new Map([["approval", withRule()]]),
-    reserved: () => new Set(["approval"]), imsg: () => imsg as never, chatGuid: async () => null, logger, answers: () => true,
-    now: () => clock, outbox,
+    reserved: () => new Set(["approval"]), imsg: () => imsg as never, chatGuid: opts.chatGuid ?? (async () => null), logger, answers: () => true,
+    now: () => clock, outbox, sleep: async (ms) => void slept.push(ms),
   });
   const tools = (ctx = here) => Object.fromEntries((factory(ctx) as AgentTool[]).map((t) => [t.name, t])) as Record<string, AgentTool>;
   let calls = 0;
@@ -93,7 +95,7 @@ function world(opts: { failBalloon?: "definite" | "uncertain"; tell?: false } = 
   };
   const reply = (run: string, text: string) => outbox.replyPayload({ kind: "final", payload: { text }, sessionKey: SESSION, runId: run }, {});
   const delivered = (content: string, success = true, session = SESSION) => outbox.messageSent({ success, content, sessionKey: session }, {});
-  return { tools, advance, store, claims, sent, details, cards, logs, told, opts, outbox, call, start, reply, delivered, now: () => clock };
+  return { tools, advance, slept, store, claims, sent, details, cards, logs, told, opts, outbox, call, start, reply, delivered, now: () => clock };
 }
 
 beforeEach(() => resetAfterReply());
@@ -1068,3 +1070,55 @@ function fillClosed(v: typeof vars) {
     actions: [],
   };
 }
+
+describe("one chat, named by handle on a forward and by row id when they type", () => {
+  const typed: ToolContext = { ...here, deliveryContext: { channel: "imessage", to: "chat_id:7" } };
+  const { requesterSenderId: _, ...woken } = here;
+  const same = { chatGuid: async (rowid: number) => (rowid === 7 ? "any;-;+15550000001" : null) };
+  const text = "Proposal [K7QM]: SY 101 moves to 10:15.";
+
+  test("closing a card waits for the reply, whichever name it was sent under", async () => {
+    for (const [sentIn, closedIn] of [[woken, typed], [{ ...woken, deliveryContext: typed.deliveryContext }, here]] as const) {
+      resetAfterReply();
+      const w = world(same);
+      assert.equal((await w.call("R0", "clawcards_send", { template: "approval", vars, text }, sentIn)).ok, true);
+      const d = await w.call("R1", "clawcards_update", { id: "approval-K7QM", outcome: { label: "Approved" } }, closedIn);
+      assert.equal(d.queued, true, JSON.stringify(d));
+      assert.equal(w.sent.length, 1, "nothing goes with the tool call");
+      w.reply("R1", "[K7QM] is on the trip.");
+      w.delivered("[K7QM] is on the trip.");
+      await w.advance(AFTER_REPLY_MS);
+      assert.deepEqual(w.sent.map((s) => s.kind), ["card", "update"]);
+    }
+  });
+
+  test("a card sent to this chat by its other name waits too", async () => {
+    const w = world(same);
+    const d = await w.call("R1", "clawcards_send", { template: "approval", vars, chat: "+15550000001" }, typed);
+    assert.equal(d.queued, true, JSON.stringify(d));
+  });
+
+  test("an open card is named to a newer one sent under the other name", async () => {
+    const w = world(same);
+    await w.call("R0", "clawcards_send", { template: "approval", vars, text }, woken);
+    w.outbox.beforeToolCall({ toolName: "clawcards_send", runId: "R1", toolCallId: "n" }, { sessionKey: SESSION });
+    const r = await w.tools(typed).clawcards_send!.execute("n", { template: "approval", vars: { ...vars, code: "Q7DN" } });
+    assert.match(r.content[0]!.text, /Still open here: approval-K7QM\./);
+  });
+
+  test("another chat's row id is still another chat", async () => {
+    const w = world({ chatGuid: async () => "any;-;+15550000002" });
+    const d = await w.call("R1", "clawcards_send", { template: "approval", vars, chat: "+15550000001" }, typed);
+    assert.equal(d.ok, false);
+    assert.match(String(d.error), /is neither/);
+  });
+});
+
+test("a card waits a moment after its own text, so Messages can't date it first", async () => {
+  const w = world();
+  const { requesterSenderId: _, ...woken } = here;
+  await w.call("R0", "clawcards_send", { template: "approval", vars, text: "Proposal [K7QM]: SY 101 moves to 10:15." }, woken);
+  assert.deepEqual(w.slept, [TEXT_GAP_MS]);
+  await w.call("R1", "clawcards_send", { card: exampleCard() }, woken);
+  assert.deepEqual(w.slept, [TEXT_GAP_MS], "a card with no text goes at once");
+});
