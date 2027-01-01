@@ -449,8 +449,17 @@ its id.
   read, they count as different chats.
 - An update from the sending conversation still needs the card's chat to be in
   `recipients`. A void sends nothing, so it doesn't.
+- A refusal is the same for an id that was never sent, and `clawcards_send` says
+  only that such an id is taken. No setting lets one chat change another's
+  cards: nothing has needed it.
+- Cards 1.0.0 sent to another chat have no route recorded, so only that chat can
+  change them (and a job, its own).
+- Not changed: in a group, anyone the agent answers can have it change the cards
+  there. `chatDbPath` is one Messages database, so a `chat_id:N` from an iMessage
+  account on another Mac isn't told apart. Saved templates are shared by every
+  agent and conversation on the gateway; a pinned one can't be replaced.
 
-**After 1.0.1 (unreleased)** — checking a tap. `enqueueSessionEvent` (2026.11.5 and
+**1.1.0** — checking a tap, and messages in order. First, the tap. `enqueueSessionEvent` (2026.11.5 and
 later) makes an answer's text the turn's own message, so the agent can't tell it
 from the same words typed or pasted. The older route put it in OpenClaw's own
 `System:` lines. `clawcards_answer` takes a `cardId`:
@@ -466,7 +475,7 @@ from the same words typed or pasted. The older route put it in OpenClaw's own
   earlier or uncertain version, a repeat, or a card changed since the tap.
 - It checks the tap, not the model: a turn that skips the tool isn't stopped.
 
-**After 1.0.1 (unreleased)** — messages in order. On a real gateway, closing a
+Second, the order. On a real gateway, closing a
 card went about 3 s before the reply it should follow.
 - The card had been sent on a turn that named the chat by handle, and was closed
   on one that named it by `chat_id:N`. 1.0.1 compared the two through `chat.db`
@@ -476,15 +485,10 @@ card went about 3 s before the reply it should follow.
 - A card sent with a `text` waits a second after it (`TEXT_GAP_MS`). Sent back to
   back, some cards were dated a few milliseconds before their text. That the gap
   cures it is a guess until it's seen on a phone.
-- A refusal is the same for an id that was never sent, and `clawcards_send` says
-  only that such an id is taken. No setting lets one chat change another's
-  cards: nothing has needed it.
-- Cards 1.0.0 sent to another chat have no route recorded, so only that chat can
-  change them (and a job, its own).
-- Not changed: in a group, anyone the agent answers can have it change the cards
-  there. `chatDbPath` is one Messages database, so a `chat_id:N` from an iMessage
-  account on another Mac isn't told apart. Saved templates are shared by every
-  agent and conversation on the gateway; a pinned one can't be replaced.
+
+Tried on a real gateway (OpenClaw 2026.11.35) and iPhone with 1.1.0-rc.1: an
+Approve, a Decline and two Deletes were each accepted once, and every card came
+after its text and closed after the change.
 
 **6. Later** — publish to npm; optional Claude Code plugin from the same repo
 (`.claude-plugin/plugin.json` reusing `skills/clawcards`, per Lobster's

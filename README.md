@@ -45,7 +45,7 @@ Or from this repo, at a [release tag](https://github.com/srice08/ClawCards/tags)
 A branch won't do, since only tags carry the compiled code:
 
 ```bash
-openclaw plugins install git:github.com/srice08/ClawCards@v1.0.1
+openclaw plugins install git:github.com/srice08/ClawCards@v1.1.0
 ```
 
 Newer OpenClaw versions show what the plugin adds (its tools, skill and
