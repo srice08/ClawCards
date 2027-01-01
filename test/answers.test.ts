@@ -1246,6 +1246,7 @@ describe("clawcards_answer: whether a card was really answered", () => {
     const t = await tapped();
     for (const over of [
       { requesterSenderId: OWNER }, { requesterSenderId: "+15550000009" }, { inputProvenance: { kind: "inter_session" } }, { inputProvenance: { kind: "external_user" } },
+      { inputProvenance: { kind: "internal_system", sourceTool: "exec" } },
       { sessionKey: "agent:main:other" }, { agentId: "family" }, { agentId: undefined },
     ] as Partial<ToolContext>[]) {
       assert.equal((await t.ask(over)).ok, false, JSON.stringify(over));
@@ -1258,6 +1259,7 @@ describe("clawcards_answer: whether a card was really answered", () => {
       ["not pinned", { version: { pinned: undefined } }, /pinned template/],
       ["no full text before it", { version: { led: undefined } }, /says in full/],
       ["a gateway that doesn't say what started the turn", {}, /doesn't say what started/, { inputProvenance: undefined }],
+      ["nor one that doesn't say which part of it did", {}, /doesn't say what started/, { inputProvenance: { kind: "internal_system" } }],
     ];
     for (const [name, o, why, over] of cases) {
       const t = await tapped(o);
@@ -1279,11 +1281,13 @@ describe("clawcards_answer: whether a card was really answered", () => {
       (c: SentCard) => ({ ...c, versions: [...c.versions, { ...c.versions[0]!, n: 1, print: "other" }] }),
       (c: SentCard) => ({ ...c, versions: [{ ...c.versions[0]!, closed: true as const }] }),
     ]) {
-      const t = await tapped();
-      await t.stores.cards.register("dinner", storable(change((await t.stores.cards.lookup("dinner"))!)));
-      const r = await t.ask();
-      assert.equal(r.approves, false);
-      assert.match(r.why, /changed or been closed/);
+      for (const version of [{}, { pinned: undefined }]) {
+        const t = await tapped({ version });
+        await t.stores.cards.register("dinner", storable(change((await t.stores.cards.lookup("dinner"))!)));
+        const r = await t.ask();
+        assert.equal(r.approves, false);
+        assert.match(r.problem, /changed or been closed/, "for a pick too");
+      }
     }
   });
 

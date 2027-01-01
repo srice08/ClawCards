@@ -879,8 +879,11 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         if (ctx.requesterSenderId) {
           return no("Someone's message started this turn, so a tap can't be checked in it: a real one is told in a turn of its own.");
         }
-        const origin = ctx.inputProvenance?.kind;
-        if (origin !== undefined && origin !== "internal_system") return no("This turn wasn't started by the gateway telling you of a tap.");
+        // OpenClaw names a plugin's event "plugin" (seen live on 2026.11.35). Another
+        // internal turn, such as a finished command's, mustn't use up the approval.
+        const origin = ctx.inputProvenance;
+        const plugin = origin?.sourceTool === undefined ? undefined : /^plugin(:|$)/.test(origin.sourceTool);
+        if (origin && (origin.kind !== "internal_system" || plugin === false)) return no("This turn wasn't started by the gateway telling you of a tap.");
         // Only what this session is being told of now.
         const told = [...(deps.inFlight ?? [])].filter(([, { delivery: d }]) =>
           d.tapGuid !== undefined && d.answered?.cardId === cardId && d.agentId === ctx.agentId
@@ -890,10 +893,16 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
         const [claim, { delivery, repeat }] = told[0]!;
         const facts = delivery.facts;
         if (!facts) return no("That answer was recorded before the plugin could check it: ask them to confirm.");
-        // What's wrong with the tap itself: then it isn't an answer to any question, approval or not.
-        const problem = facts.problem ? PROBLEMS[facts.problem]
-          : repeat || delivery.reminder ? "This may be a repeat: you may have been told of this tap before." : null;
-        const why = problem ?? (await lock(cardId, () => cantApprove(cardId, claim, facts, origin)));
+        const { problem, why } = await lock(cardId, async () => {
+          // What's wrong with the tap itself: then it isn't an answer to any question, approval or not.
+          const card = await deps.store().lookup(cardId);
+          const shown = card?.versions?.at(-1);
+          const problem = facts.problem ? PROBLEMS[facts.problem]
+            // First: a repeat's card may be closed because it was already acted on.
+            : repeat || delivery.reminder ? "This may be a repeat: you may have been told of this tap before."
+            : !card || card.voided || shown?.closed || shown?.n !== facts.version ? "The card has changed or been closed since they tapped." : null;
+          return { problem, why: problem ?? (await cantApprove(claim, facts, plugin === true)) };
+        });
         if (why) deps.logger.info(`clawcards: the answer to card ${cardId} approves nothing: ${why}`);
         const { version: _v, problem: _p, ...said } = facts;
         const details = { ok: true, cardId, ...said, approves: !why, ...(problem ? { problem } : why ? { why } : {}) };
@@ -902,13 +911,10 @@ export function createToolFactory(deps: ToolDeps): ToolFactory {
     };
 
     /** Why a real answer approves nothing, or null if it does, which is then used up. */
-    async function cantApprove(cardId: string, claim: string, facts: AnswerFacts, origin: string | undefined): Promise<string | null> {
+    async function cantApprove(claim: string, facts: AnswerFacts, told: boolean): Promise<string | null> {
       if (!facts.pinned) return "The card wasn't filled from a pinned template.";
       if (!facts.followedReply) return "The card didn't follow a message that says in full what it asks.";
-      if (origin === undefined) return "This gateway doesn't say what started the turn, so a tap can't be checked well enough to approve anything.";
-      const card = await deps.store().lookup(cardId);
-      const shown = card?.versions?.at(-1);
-      if (!card || card.voided || shown?.closed || shown?.n !== facts.version) return "The card has changed or been closed since they tapped.";
+      if (!told) return "This gateway doesn't say what started the turn, so a tap can't be checked well enough to approve anything.";
       // Before saying so: a crash after this costs them a typed answer, never a second approval.
       if (!deps.approvals || !(await deps.approvals().registerIfAbsent(claim, { at: now() }))) return "This tap was already used once.";
       return null;

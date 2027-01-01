@@ -455,13 +455,15 @@ later) makes an answer's text the turn's own message, so the agent can't tell it
 from the same words typed or pasted. The older route put it in OpenClaw's own
 `System:` lines. `clawcards_answer` takes a `cardId`:
 - `ok: true` only in a turn no one's message started (`requesterSenderId` absent,
-  and `inputProvenance`, if given, `internal_system`), for an answer the same agent
+  and `inputProvenance`, if given, `internal_system` from a plugin), for an answer the same agent
   and session is being told of now (`InFlight`). Anything else gets a refusal that
   says nothing about the card, and is logged by id.
 - `approves: true` needs more: a pinned card that followed its full text, tapped on
   the version still on show, told for the first time, on a gateway that says what
   started the turn. Each claim gives it once (`APPROVALS`), stored before it's said,
   so a crash costs a typed answer and never a second approval.
+- `problem` says what spoils an answer to any card, approval or not: late, void, an
+  earlier or uncertain version, a repeat, or a card changed since the tap.
 - It checks the tap, not the model: a turn that skips the tool isn't stopped.
 
 **After 1.0.1 (unreleased)** — messages in order. On a real gateway, closing a
