@@ -30,6 +30,8 @@ export type ToolContext = {
   requesterSenderId?: string;
   deliveryContext?: DeliveryContext;
   senderIsOwner?: boolean;
+  /** Where the turn's input came from, stamped by the gateway (2026.11.5 and later); absent when it can't say. */
+  inputProvenance?: { kind: string; sourceTool?: string };
 };
 
 /** packages/agent-core/src/types.ts (AgentToolResult) */

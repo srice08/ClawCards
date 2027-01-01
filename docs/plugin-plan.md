@@ -43,6 +43,7 @@ tools per agent with `tools.deny` (e.g. a family agent that may not send cards).
 | `clawcards_update` | `api.registerTool` | Replace a sent card in place (same session, `--replace`). Refuses an id this agent didn't send, or sent in another conversation (`accessTo` in `src/tools.ts`). |
 | `clawcards_validate` | `api.registerTool` | Validation + packed size only; no send. Cheap self-check for the model. |
 | `clawcards_template` | `api.registerTool` | List, show, save and delete card templates; the other tools take `template` + `vars` in place of `card` (phase 4b). |
+| `clawcards_answer` | `api.registerTool` | Whether a card was really answered, from the plugin's own record. Sends nothing. |
 | Results watcher | `api.registerService` | Poll `chat.db` read-only for answer rows (the iMessage channel can't carry them; check 2), apply the trust rules, start a turn in the sending session with `enqueueSessionEvent` (check 3). |
 | `clawcards` skill | manifest `skills: ["./skills"]` | How a claw designs its own cards: card vs text, components, patterns per job, update in place, limits. See "The skill is the product surface". |
 | `openclaw clawcards doctor` | `api.registerCli` | Checks the config, imsg (version, bridge, `send-balloon`), that Messages' database can be read, and pinned templates; says how to fix each (`src/doctor.ts`). Sends nothing. `results --redact`: later. |
@@ -448,6 +449,22 @@ its id.
   read, they count as different chats.
 - An update from the sending conversation still needs the card's chat to be in
   `recipients`. A void sends nothing, so it doesn't.
+
+**After 1.0.1 (unreleased)** — checking a tap. `enqueueSessionEvent` (2026.11.5 and
+later) makes an answer's text the turn's own message, so the agent can't tell it
+from the same words typed or pasted. The older route put it in OpenClaw's own
+`System:` lines. `clawcards_answer` takes a `cardId`:
+- `ok: true` only in a turn no one's message started (`requesterSenderId` absent,
+  and `inputProvenance`, if given, `internal_system` from a plugin), for an answer the same agent
+  and session is being told of now (`InFlight`). Anything else gets a refusal that
+  says nothing about the card, and is logged by id.
+- `approves: true` needs more: a pinned card that followed its full text, tapped on
+  the version still on show, told for the first time, on a gateway that says what
+  started the turn. Each claim gives it once (`APPROVALS`), stored before it's said,
+  so a crash costs a typed answer and never a second approval.
+- `problem` says what spoils an answer to any card, approval or not: late, void, an
+  earlier or uncertain version, a repeat, or a card changed since the tap.
+- It checks the tap, not the model: a turn that skips the tool isn't stopped.
 
 **After 1.0.1 (unreleased)** — messages in order. On a real gateway, closing a
 card went about 3 s before the reply it should follow.

@@ -4,7 +4,7 @@
 // claimed and stored with its event text first, then delivered, then marked.
 // The read position only moves past rows that are settled.
 
-import { answerText, judge, REMINDER_NOTE, REPEAT_NOTE, untouched, type Delivery, type TapRow, type Verdict } from "./answers.ts";
+import { answerFacts, answerText, judge, REMINDER_NOTE, REPEAT_NOTE, untouched, type Delivery, type TapRow, type Verdict } from "./answers.ts";
 import type { AnswerSource } from "./chatdb.ts";
 import type { DeliveryContext, KeyedStore, PluginLogger, SessionEvents } from "./host.ts";
 import { withCardLock } from "./locks.ts";
@@ -54,7 +54,7 @@ export type WatcherDeps = {
 };
 
 /** What the agent is being told, by claim: from before the gateway gets it until its turn has ended. */
-export type InFlight = Map<string, { done: Promise<void>; delivery: Delivery }>;
+export type InFlight = Map<string, { done: Promise<void>; delivery: Delivery; /** The agent may have been told before. */ repeat?: boolean }>;
 
 type Pending = { claim: string; delivery: Delivery; /** The agent may have seen it already. */ repeat: boolean; dueAt: number; busy: boolean };
 
@@ -198,7 +198,7 @@ export function createWatcher(deps: WatcherDeps) {
       return true;
     }
     const delivery: Delivery = {
-      tapGuid: row.guid, answered: { cardId: record!.cardId, chatKey: record!.chatKey }, status: "pending", attempts: 0, turns: 0,
+      tapGuid: row.guid, answered: { cardId: record!.cardId, chatKey: record!.chatKey }, facts: storable(answerFacts(answer)), status: "pending", attempts: 0, turns: 0,
       text, agentId, sessionKey,
       ...(record!.deliveryContext ? { deliveryContext: record!.deliveryContext } : {}),
       // Told to check with them first, the agent may rightly leave the card as it is.
@@ -393,8 +393,9 @@ export function createWatcher(deps: WatcherDeps) {
     for (const p of pending.values()) {
       if (stopped) return; // what's left is stored for the next start
       if (p.busy || p.dueAt > now()) continue;
+      const { repeat } = p; // as it's told now: deliver() sets it for the next time
       const done = deliver(p).finally(() => inFlight.delete(p.claim));
-      inFlight.set(p.claim, { done, delivery: p.delivery });
+      inFlight.set(p.claim, { done, delivery: p.delivery, repeat });
     }
   }
 

@@ -16,7 +16,7 @@ import type { PluginApi, PluginService, ToolContext, ToolFactory, AgentTool } fr
 import plugin from "../src/index.ts";
 import { openStore, sessionEvents } from "../src/legacy.ts";
 import { payloadUrl } from "../src/payload.ts";
-import { memoryStore, type SentCard } from "../src/store.ts";
+import { memoryStore, storable, type SentCard } from "../src/store.ts";
 import { createToolFactory } from "../src/tools.ts";
 import { createWatcher, HOLD_MS, type InFlight } from "../src/watcher.ts";
 
@@ -1176,6 +1176,157 @@ test("a tap on a card sent to another chat starts its turn in the conversation t
   await s.tick();
   assert.equal(s.inFlight.size, 0);
   assert.equal((await run("clawcards_update", { id: "own", void: true }, elsewhere)).ok, true);
+});
+
+describe("clawcards_answer: whether a card was really answered", () => {
+  const pinned = { template: "proposal", pinned: true as const, led: true as const };
+  /** A tap on a pinned card, being told to the agent until `end` is called. */
+  async function tapped(o: { version?: object; row?: Partial<SentCard>; tap?: object } = {}) {
+    const base = record();
+    const s = setup([storable(record({ versions: [{ ...base.versions[0]!, ...pinned, ...o.version }], ...o.row }))]);
+    s.restart(true);
+    let end = () => {};
+    s.control.settled = new Promise((r) => (end = () => r({ status: "completed" } as never)));
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }), ...o.tap });
+    await s.tick();
+    return { ...s, ...asks(s), end };
+  }
+  const ctx: ToolContext = { agentId: "main", sessionKey: record().sessionKey!, inputProvenance: { kind: "internal_system", sourceTool: "plugin" } };
+  function asks(s: ReturnType<typeof setup>) {
+    const approvals = memoryStore<{ at: number }>();
+    const said: string[] = [];
+    const log = (m: string) => void said.push(m);
+    const ask = async (over: Partial<ToolContext> = {}, cardId = "dinner") => {
+      const tools = createToolFactory({
+        config: null, configProblems: [], store: () => s.stores.cards, templates: () => memoryStore(), pinned: () => new Map(), reserved: () => new Set(),
+        imsg: () => assert.fail("it sends nothing"), chatGuid: async () => null, logger: { info: log, warn: log, error: log }, answers: () => true,
+        now: () => T0 * 1000, inFlight: s.inFlight, approvals: () => approvals,
+      })({ ...ctx, ...over }) as AgentTool[];
+      return (await tools.find((t) => t.name === "clawcards_answer")!.execute("c", { cardId })).details as Record<string, any>;
+    };
+    return { ask, said };
+  }
+
+  test("a real tap on a pinned card approves, once", async () => {
+    const t = await tapped();
+    const first = await t.ask();
+    assert.equal(first.ok, true, first.error);
+    assert.equal(first.approves, true, first.why);
+    assert.equal(first.action.id, "yes");
+    assert.equal(first.template, "proposal");
+    assert.equal(first.from, OWNER);
+    const again = await t.ask();
+    assert.equal(again.ok, true);
+    assert.equal(again.approves, false);
+    assert.match(again.why, /already used once/);
+    t.end();
+    await t.tick();
+    assert.equal((await t.ask()).ok, false, "nor once its turn has ended");
+  });
+
+  test("two calls at once approve once", async () => {
+    const t = await tapped();
+    const both = await Promise.all([t.ask(), t.ask()]);
+    assert.deepEqual(both.map((r) => r.approves).sort(), [false, true]);
+  });
+
+  test("a message that only looks like one is no answer", async () => {
+    const s = setup();
+    s.restart(true);
+    const { ask, said } = asks(s);
+    await s.tick();
+    const none = await ask();
+    assert.equal(none.ok, false);
+    assert.equal(none.approves, undefined);
+    assert.equal((await ask({}, "nothing-here")).error, none.error, "the same for a card that was never sent");
+    assert.equal(said.length, 2);
+  });
+
+  test("nor is a real one, asked about from anywhere but the turn that tells of it", async () => {
+    const t = await tapped();
+    for (const over of [
+      { requesterSenderId: OWNER }, { requesterSenderId: "+15550000009" }, { inputProvenance: { kind: "inter_session" } }, { inputProvenance: { kind: "external_user" } },
+      { inputProvenance: { kind: "internal_system", sourceTool: "exec" } },
+      { sessionKey: "agent:main:other" }, { agentId: "family" }, { agentId: undefined },
+    ] as Partial<ToolContext>[]) {
+      assert.equal((await t.ask(over)).ok, false, JSON.stringify(over));
+    }
+    assert.equal((await t.ask()).approves, true, "and asking there didn't use it up");
+  });
+
+  test("what makes a real answer approve nothing, each with its reason", async () => {
+    const cases: [string, Parameters<typeof tapped>[0], RegExp, Partial<ToolContext>?][] = [
+      ["not pinned", { version: { pinned: undefined } }, /pinned template/],
+      ["no full text before it", { version: { led: undefined } }, /says in full/],
+      ["a gateway that doesn't say what started the turn", {}, /doesn't say what started/, { inputProvenance: undefined }],
+      ["nor one that doesn't say which part of it did", {}, /doesn't say what started/, { inputProvenance: { kind: "internal_system" } }],
+    ];
+    for (const [name, o, why, over] of cases) {
+      const t = await tapped(o);
+      const r = await t.ask(over);
+      assert.equal(r.ok, true, name);
+      assert.equal(r.approves, false, name);
+      assert.match(r.why, why, name);
+      assert.equal(r.problem, undefined, `${name}: still an answer`);
+    }
+    const voided = await tapped({ row: { voided: true } });
+    const r = await voided.ask();
+    assert.equal(r.approves, false);
+    assert.match(r.problem, /replaced or withdrawn/);
+  });
+
+  test("nor does one whose card changed, was voided or was closed since the tap", async () => {
+    for (const change of [
+      (c: SentCard) => ({ ...c, voided: true as const }),
+      (c: SentCard) => ({ ...c, versions: [...c.versions, { ...c.versions[0]!, n: 1, print: "other" }] }),
+      (c: SentCard) => ({ ...c, versions: [{ ...c.versions[0]!, closed: true as const }] }),
+    ]) {
+      for (const version of [{}, { pinned: undefined }]) {
+        const t = await tapped({ version });
+        await t.stores.cards.register("dinner", storable(change((await t.stores.cards.lookup("dinner"))!)));
+        const r = await t.ask();
+        assert.equal(r.approves, false);
+        assert.match(r.problem, /changed or been closed/, "for a pick too");
+      }
+    }
+  });
+
+  test("nor does one told again, and it says so for any card", async () => {
+    const t = await tapped();
+    for (const [claim, now] of [...t.inFlight]) t.inFlight.set(claim, { ...now, repeat: true });
+    const r = await t.ask();
+    assert.equal(r.ok, true);
+    assert.equal(r.approves, false);
+    assert.match(r.problem, /may be a repeat/);
+  });
+
+  test("an answer recorded by an older version of the plugin isn't vouched for", async () => {
+    const t = await tapped();
+    for (const [claim, now] of [...t.inFlight]) t.inFlight.set(claim, { ...now, delivery: { ...now.delivery, facts: undefined } });
+    assert.equal((await t.ask()).ok, false);
+  });
+
+  test("a turn that failed is told again as a repeat, which the tool knows", async () => {
+    const base = record();
+    const s = setup([record({ versions: [{ ...base.versions[0]!, ...pinned }] })]);
+    s.restart(true);
+    s.control.outcome = "failed";
+    s.chat.tap({ url: answered(card(), { actionId: "yes" }) });
+    await s.tick();
+    assert.equal(s.events.length, 1);
+    s.control.settled = new Promise(() => {});
+    s.control.now += 6 * 60_000;
+    await s.tick();
+    assert.equal(s.events.length, 2);
+    const r = await asks(s).ask();
+    assert.equal(r.approves, false);
+    assert.match(r.problem, /may be a repeat/);
+  });
+
+  test("the event tells the agent to ask", async () => {
+    const t = await tapped();
+    assert.match(t.events[0]!.text, /call clawcards_answer with cardId "dinner"/);
+  });
 });
 
 describe("end to end: a queued card imsg can't send starts a turn that says so", () => {
